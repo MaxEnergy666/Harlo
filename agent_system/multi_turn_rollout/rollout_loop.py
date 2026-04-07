@@ -23,6 +23,7 @@ from transformers import PreTrainedTokenizer
 import uuid
 from agent_system.multi_turn_rollout.utils import process_image, to_list_of_dict, torch_to_numpy, filter_group_data
 from agent_system.environments import EnvironmentManagerBase
+from agent_system.credit_assignment import assign_credit_by_planner_executor_groups
 from typing import List, Dict
 from verl.protocol import pad_dataproto_to_divisor, unpad_dataproto
 
@@ -259,13 +260,20 @@ class TrajectoryCollector:
             success_rate[key] = np.mean(value)
         
         effective_batch = []
+        credit_details_list = []  # Store credit details for logging
         for bs in range(batch_size):
-            # sum the rewards for each data in total_batch_list[bs]
-            for data in total_batch_list[bs]:
+            trajectory = total_batch_list[bs]
+            # Compute credit assignment based on planner-executor groups
+            credit_bonuses, credit_details = assign_credit_by_planner_executor_groups(trajectory)
+            credit_details_list.append(credit_details)
+            
+            for step_idx, data in enumerate(trajectory):
                 assert traj_uid[bs] == data['traj_uid'], "data is not from the same trajectory"
                 if data['active_masks']:
-                    # episode_rewards
-                    data['episode_rewards'] = episode_rewards[bs]
+                    # Apply credit bonus to episode rewards
+                    credit_bonus = credit_bonuses[step_idx]
+                    data['episode_rewards'] = episode_rewards[bs] + credit_bonus
+                    data['credit_bonus'] = credit_bonus  # Store for debugging
                     # episode_lengths
                     data['episode_lengths'] = episode_lengths[bs]
                     # tool_callings
@@ -280,7 +288,7 @@ class TrajectoryCollector:
         gen_batch_output = DataProto.from_single_dict(
             data=collate_fn(effective_batch)
         )
-        return gen_batch_output
+        return gen_batch_output, credit_details_list
 
     def vanilla_multi_turn_loop(
             self,
@@ -571,7 +579,7 @@ class TrajectoryCollector:
         
 
         # Create trajectory data
-        gen_batch_output: DataProto = self.gather_rollout_data(
+        gen_batch_output, credit_details_list = self.gather_rollout_data(
             total_batch_list=total_batch_list,
             episode_rewards=total_episode_rewards,
             episode_lengths=total_episode_lengths,
@@ -579,5 +587,15 @@ class TrajectoryCollector:
             traj_uid=total_traj_uid,
             tool_callings=totoal_tool_callings,
         )
+        
+        # Log credit assignment details
+        if hasattr(envs, 'logger') and hasattr(envs, 'batch_id'):
+            for bs, credit_details in enumerate(credit_details_list):
+                envs.logger.log_credit_assignment(
+                    batch_id=envs.batch_id,
+                    env_id=bs,
+                    credit_details=credit_details,
+                    episode_reward=float(total_episode_rewards[bs])
+                )
         
         return gen_batch_output

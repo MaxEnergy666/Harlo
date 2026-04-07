@@ -114,6 +114,34 @@ class PlanExecLogger:
         with open(summary_file, 'w', encoding='utf-8') as f:
             json.dump(summary_data, f, indent=2, ensure_ascii=False)
     
+    def log_credit_assignment(self, batch_id: str, env_id: int, credit_details: List[Dict[str, Any]], episode_reward: float):
+        """
+        记录信用分配详情
+        
+        Args:
+            batch_id: 批次ID
+            env_id: 环境ID
+            credit_details: 每个步骤的信用分配详情，包含 step, agent_type, group, credit_bonus
+            episode_reward: 原始 episode 奖励
+        """
+        if self.current_batch_id != batch_id:
+            self.start_new_batch(batch_id)
+        
+        file_path = self.current_batch_dir / f"env_{env_id}_credit_assignment.jsonl"
+        
+        log_entry = {
+            "timestamp": time.time(),
+            "batch_id": batch_id,
+            "environment_id": env_id,
+            "episode_reward": episode_reward,
+            "total_steps": len(credit_details),
+            "credit_details": credit_details
+        }
+        
+        with open(file_path, 'w', encoding='utf-8') as f:
+            json.dump(log_entry, f, indent=2, ensure_ascii=False)
+        
+    
     def get_batch_logs(self, batch_id: str, env_id: int) -> List[Dict[str, Any]]:
         """获取指定批次和环境的日志"""
         batch_dir = self.logs_dir / f"batch_{batch_id}"
