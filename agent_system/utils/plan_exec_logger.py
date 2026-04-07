@@ -116,12 +116,12 @@ class PlanExecLogger:
     
     def log_credit_assignment(self, batch_id: str, env_id: int, credit_details: List[Dict[str, Any]], episode_reward: float):
         """
-        记录信用分配详情
+        记录信用分配详情（基于 action 长度差）
         
         Args:
             batch_id: 批次ID
             env_id: 环境ID
-            credit_details: 每个步骤的信用分配详情，包含 step, agent_type, group, credit_bonus
+            credit_details: 每个步骤的信用分配详情，包含 step, agent_type, group, credit_bonus, action_length
             episode_reward: 原始 episode 奖励
         """
         if self.current_batch_id != batch_id:
@@ -140,6 +140,32 @@ class PlanExecLogger:
         
         with open(file_path, 'w', encoding='utf-8') as f:
             json.dump(log_entry, f, indent=2, ensure_ascii=False)
+        
+        # 同时打印到控制台
+        print(f"\n💰 [Credit Assignment] Env {env_id}:")
+        print(f"   Original Episode Reward: {episode_reward}")
+        print(f"   Total Steps: {len(credit_details)}")
+        print(f"   {'Step':<6} {'Agent':<10} {'Group':<6} {'InLen':<8} {'OutLen':<8} {'Credit':<8} {'Total':<8}")
+        print(f"   {'-'*60}")
+        for detail in credit_details:
+            total = episode_reward + detail['credit_bonus']
+            input_len = detail.get('input_length', 'N/A')
+            output_len = detail.get('output_length', 'N/A')
+            in_str = str(input_len) if input_len is not None else 'N/A'
+            out_str = str(output_len) if output_len is not None else 'N/A'
+            print(f"   {detail['step']:<6} {detail['agent_type']:<10} {detail['group']:<6} {in_str:<8} {out_str:<8} +{detail['credit_bonus']:<7} {total:<8.2f}")
+        
+        # 打印每组的详细对比
+        if credit_details:
+            print(f"\n   [Group Details]")
+            current_group = -1
+            for detail in credit_details:
+                if detail['agent_type'] == 'planner':
+                    current_group = detail['group']
+                    print(f"   Group {current_group}: input_diff={detail.get('input_diff', 0)}, output_diff={detail.get('output_diff', 0)}")
+                    print(f"     Planner:  input={detail.get('planner_input_len', 0)}, output={detail.get('planner_output_len', 0)}")
+                elif detail['agent_type'] == 'executor' and detail['group'] == current_group:
+                    print(f"     Executor: input={detail.get('executor_input_len', 0)}, output={detail.get('executor_output_len', 0)}")
         
     
     def get_batch_logs(self, batch_id: str, env_id: int) -> List[Dict[str, Any]]:

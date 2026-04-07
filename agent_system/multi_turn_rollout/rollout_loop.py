@@ -379,6 +379,13 @@ class TrajectoryCollector:
             
             text_actions = self.tokenizer.batch_decode(batch.batch['responses'], skip_special_tokens=True)
             
+            # Store text_actions for credit assignment
+            batch.non_tensor_batch['text_actions'] = np.array(text_actions, dtype=object)
+            
+            # Store input text (observation) for credit assignment
+            input_texts = obs.get('text', [''] * batch_size)
+            batch.non_tensor_batch['input_texts'] = np.array(input_texts, dtype=object)
+            
             # Check if environment supports dual-agent system
             if hasattr(envs, 'get_current_agent_type'):
                 agent_type = envs.get_current_agent_type()
