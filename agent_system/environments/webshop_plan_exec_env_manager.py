@@ -1,0 +1,259 @@
+import re
+from typing import List, Tuple, Dict, Union, Any
+from agent_system.environments.prompts import *
+from agent_system.environments.base import EnvironmentManagerBase, to_numpy
+from agent_system.environments.prompts.webshop_plan_exec import *
+from agent_system.memory import SimpleMemory, SearchMemory
+from agent_system.utils.plan_exec_logger import get_plan_exec_logger
+from omegaconf import OmegaConf
+
+class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
+    def __init__(self, envs, projection_f, config):
+        self.memory = SimpleMemory()
+        self.plan_exec_memory = []  # Store planner-executor interactions
+        self.current_agent_type = "planner"  # Track current agent: "planner" or "executor"
+        self.logger = get_plan_exec_logger()  # Initialize logger
+        self.batch_id = None  # Track current batch ID
+        super().__init__(envs, projection_f, config)
+    
+    def reset(self, kwargs) -> Dict[str, Any]:
+        obs, infos = self.envs.reset()
+        self.tasks = self.extract_task(obs)
+        obs = self.format_obs(obs)
+        # infos = [None] * self.envs.num_envs
+        observations = {'text': self.build_text_obs(obs, infos, init=True), 
+                        'image': None, 
+                        'anchor': obs.copy()
+                        }
+        self.pre_text_obs = obs
+        self.memory.reset(batch_size = len(infos))
+        # Reset plan-exec memory for dual-agent system
+        self.plan_exec_memory = []
+        self.current_agent_type = "planner"  # Start with planner
+        return observations, infos
+
+    def step(self, text_actions: List[str]):
+        actions, valids = self.projection_f(text_actions)
+        next_obs, rewards, dones, infos = self.envs.step(actions)
+
+        next_obs = self.format_obs(next_obs)
+
+        self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
+        self.pre_text_obs = next_obs
+
+        formatted_text_obs = self.build_text_obs(next_obs, infos)
+        next_observations = {
+            'text': formatted_text_obs,
+            'image': None,
+            'anchor': next_obs.copy()
+        }
+        # Store formatted text obs for logging
+        self._current_formatted_text_obs = formatted_text_obs
+        self._current_infos = infos
+        
+        # add action_valid to infos
+        for i, info in enumerate(infos):
+            info['is_action_valid'] = to_numpy(valids[i])
+
+        rewards = to_numpy(rewards)
+        dones = to_numpy(dones)
+
+        return next_observations, rewards, dones, infos
+    
+    def step_planner(self, planner_actions: List[str]):
+        """Handle planner step - planner creates plans"""
+        # Store planner action
+        for i, action in enumerate(planner_actions):
+            self.plan_exec_memory.append({
+                'step': len(self.plan_exec_memory),
+                'agent_type': 'planner',
+                'action': action,
+                'timestamp': None
+            })
+            
+            # Log to file if batch_id is set
+            if self.batch_id is not None:
+                step_info = {'step': len(self.plan_exec_memory)}
+                # Use stored formatted text observation for logging
+                if hasattr(self, '_current_formatted_text_obs') and i < len(self._current_formatted_text_obs):
+                    input_text = self._current_formatted_text_obs[i]
+                else:
+                    input_text = ""
+                self.logger.log_planner_step(
+                    batch_id=self.batch_id,
+                    env_id=i,
+                    action=action,
+                    step_info=step_info,
+                    input_text=input_text
+                )
+        
+        # Only print log for first environment to avoid mixing
+        if len(planner_actions) > 0:
+            action = planner_actions[0]
+            # Remove newlines from action for cleaner logging
+            action_clean = action.replace('\n', ' ').replace('\r', ' ')
+            print(f"🔵 [PLANNER STEP]: {action_clean[:100]}{'...' if len(action_clean) > 100 else ''}")
+        
+        self.current_agent_type = "executor"  # Switch to executor next
+        return self.step(planner_actions)
+    
+    def step_executor(self, executor_actions: List[str]):
+        """Handle executor step - executor executes actions based on plans"""
+        # Store executor action  
+        for i, action in enumerate(executor_actions):
+            self.plan_exec_memory.append({
+                'step': len(self.plan_exec_memory),
+                'agent_type': 'executor', 
+                'action': action,
+                'timestamp': None
+            })
+            
+            # Log to file if batch_id is set
+            if self.batch_id is not None:
+                step_info = {'step': len(self.plan_exec_memory)}
+                # Use stored formatted text observation for logging
+                if hasattr(self, '_current_formatted_text_obs') and i < len(self._current_formatted_text_obs):
+                    input_text = self._current_formatted_text_obs[i]
+                else:
+                    input_text = ""
+                self.logger.log_executor_step(
+                    batch_id=self.batch_id,
+                    env_id=i,
+                    action=action,
+                    step_info=step_info,
+                    input_text=input_text
+                )
+        
+        # Only print log for first environment to avoid mixing
+        if len(executor_actions) > 0:
+            action = executor_actions[0]
+            # Remove newlines from action for cleaner logging
+            action_clean = action.replace('\n', ' ').replace('\r', ' ')
+            print(f"🟢 [EXECUTOR STEP]: {action_clean[:100]}{'...' if len(action_clean) > 100 else ''}")
+        
+        self.current_agent_type = "planner"  # Switch back to planner next
+        return self.step(executor_actions)
+    
+    def get_current_agent_type(self) -> str:
+        """Get the current agent type for trajectory collection"""
+        return self.current_agent_type
+    
+    def get_plan_exec_memory(self) -> List[Dict]:
+        """Get the planner-executor interaction memory"""
+        return self.plan_exec_memory
+
+    @staticmethod
+    def extract_plan_from_planner_output(planner_output: str) -> str:
+        plan_pattern = r'<plan>(.*?)</plan>'
+        match = re.search(plan_pattern, planner_output, re.DOTALL)
+        
+        if match:
+            return match.group(1).strip()
+        else:
+            return ""
+
+    def extract_task(self, text_obs: List[str]):
+        tasks = []
+        for obs in text_obs:
+            parts = obs.split(" [SEP] ")
+            assert parts[1]=='Instruction:'
+            tasks.append(parts[2])
+        return tasks
+    
+    def format_obs(self, text_obs):
+        postprocess_text_obs = []
+        for i in range(len(text_obs)):
+            parts = text_obs[i].split(" [SEP] ")
+            # the index of self.tasks[i] in parts
+            try:
+                index = parts.index(self.tasks[i])
+                reformatted_obs = " [SEP] ".join(f"'{p}'" for p in parts[index+1:])
+            except:
+                reformatted_obs = text_obs[i]
+
+            postprocess_text_obs.append(reformatted_obs)
+
+        return postprocess_text_obs
+    
+    def format_avail_actions(self, avail):
+        actions = []
+
+        for key in avail.keys():
+            if key not in ["has_search_bar", "clickables"]:
+                raise ValueError(f"Unknown key in available actions: {key}")
+
+        if avail["has_search_bar"]:
+            actions.append("search[<your query>]")
+
+        for txt in avail["clickables"]:
+            actions.append(f"click[{txt}]")
+
+        return actions
+            
+    def build_text_obs(self, text_obs: List[str], infos: List[List[str]], init: bool = False) -> List[str]:
+        """
+        This function builds the text observation for the agent based on current agent type.
+        For dual-agent system: uses PLANNER or EXECUTOR templates based on self.current_agent_type
+        """
+        postprocess_text_obs = []
+        
+        if not init and self.config.env.history_length > 0:
+            memory_contexts, valid_lens = self.memory.fetch(
+                    self.config.env.history_length,
+                    obs_key="text_obs",
+                    action_key="action")
+        
+        for i in range(len(text_obs)):
+            
+            available_actions = self.format_avail_actions(infos[i]['available_actions'])
+            reformatted_available_actions = "\n".join(f"'{s}'," for s in available_actions)
+
+            if self.current_agent_type == "planner":
+                # Use planner template
+                if init or self.config.env.history_length <= 0:
+                    obs = PLANNER_NO_HISTORY_TEMPLATE.format(
+                        task_description=self.tasks[i],
+                        current_observation=text_obs[i]
+                    )
+                else:
+                    obs = PLANNER_TEMPLATE.format(
+                        task_description=self.tasks[i],
+                        step_count=len(self.memory[i]),
+                        history_length=valid_lens[i],
+                        environment_interaction_history=memory_contexts[i],
+                        current_step=len(self.memory[i]) + 1,
+                        current_observation=text_obs[i]
+                    )
+            elif self.current_agent_type == "executor":
+                # Use executor template - need to find the latest planner plan
+                latest_plan = ""
+                for memory_item in reversed(self.plan_exec_memory):
+                    if memory_item['agent_type'] == 'planner':
+                        latest_plan = self.extract_plan_from_planner_output(memory_item['action'])
+                        break
+                
+                obs = EXECUTOR_TEMPLATE.format(
+                    planner_plan=latest_plan,
+                    current_observation=text_obs[i],
+                    available_actions=reformatted_available_actions
+                )
+            else:
+                # 警告：未识别的 agent 类型，无法生成对应的观测模板
+                print(f"[Warning] Unknown agent Type {self.current_agent_type}")
+                exit(1)
+                obs = ""
+
+            postprocess_text_obs.append(obs)
+
+        return postprocess_text_obs
+
+    def _process_batch(self, batch_idx, total_batch_list, total_infos, success):
+        for i in reversed(range(len(total_batch_list[batch_idx]))):
+            batch_item = total_batch_list[batch_idx][i]
+            if batch_item['active_masks']:
+                info = total_infos[batch_idx][i]
+                won_value = float(info['won'])
+                score_value = float(info['task_score'])
+                success['success_rate'].append(won_value)
+                success['webshop_task_score (not success_rate)'].append(score_value)
+                return
