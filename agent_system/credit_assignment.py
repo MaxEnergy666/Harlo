@@ -5,6 +5,31 @@ from typing import List, Dict, Tuple
 import numpy as np
 
 
+def compute_alignment_reward(
+    planner_input: str,
+    planner_output: str,
+    executor_input: str,
+    executor_output: str
+) -> float:
+    """
+    对齐奖励模块：计算Planner和Executor之间的对齐奖励。
+    
+    输入一对Planner和Executor各自的输入输出文本，输出一个数值作为对齐奖励。
+    暂时留空内部实现，返回0。
+    
+    Args:
+        planner_input: Planner的输入文本
+        planner_output: Planner的输出文本
+        executor_input: Executor的输入文本
+        executor_output: Executor的输出文本
+        
+    Returns:
+        对齐奖励值（目前固定返回0）
+    """
+    # TODO: 实现对齐奖励的计算逻辑
+    return 0.0
+
+
 def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[List[float], List[Dict]]:
     """
     Assign credit based on planner-executor input and output length differences.
@@ -38,7 +63,7 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
             return str(value[0]) if len(value) > 0 else ''
         return str(value)
     
-    # First pass: identify groups and collect input/output lengths
+    # First pass: identify groups and collect input/output texts
     groups = []
     current_group = []
     
@@ -50,18 +75,18 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
         # Get output action text
         text_actions_raw = step_data.get('text_actions', '')
         text_actions = extract_string(text_actions_raw)
-        output_length = len(text_actions)
         
         # Get input observation text
         input_texts_raw = step_data.get('input_texts', '')
         input_texts = extract_string(input_texts_raw)
-        input_length = len(input_texts)
         
         step_info = {
             'step': step_idx,
             'agent_type': agent_type,
-            'input_length': input_length,
-            'output_length': output_length,
+            'input_text': input_texts,
+            'output_text': text_actions,
+            'input_length': len(input_texts),
+            'output_length': len(text_actions),
             'input_preview': input_texts[:80] + '...' if len(input_texts) > 80 else input_texts,
             'output_preview': text_actions[:80] + '...' if len(text_actions) > 80 else text_actions
         }
@@ -85,35 +110,47 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
         for step_info in group:
             print(f"  - Step {step_info['step']} ({step_info['agent_type']}): input_len={step_info['input_length']}, output_len={step_info['output_length']}")
     
-    # Second pass: calculate credits based on input and output length differences
+    # Second pass: calculate credits using alignment reward module
     group_credits = {}
     for group_idx, group in enumerate(groups):
-        planner_input_len = None
-        planner_output_len = None
-        executor_input_len = None
-        executor_output_len = None
+        planner_input_text = None
+        planner_output_text = None
+        executor_input_text = None
+        executor_output_text = None
         
         for step_info in group:
             if step_info['agent_type'] == 'planner':
-                planner_input_len = step_info['input_length']
-                planner_output_len = step_info['output_length']
+                planner_input_text = step_info['input_text']
+                planner_output_text = step_info['output_text']
             else:
-                executor_input_len = step_info['input_length']
-                executor_output_len = step_info['output_length']
+                executor_input_text = step_info['input_text']
+                executor_output_text = step_info['output_text']
         
-        # Calculate credit as sum of input and output length differences
-        input_diff = abs(planner_input_len - executor_input_len) if planner_input_len is not None and executor_input_len is not None else 0
-        output_diff = abs(planner_output_len - executor_output_len) if planner_output_len is not None and executor_output_len is not None else 0
-        credit = input_diff + output_diff
+        # Calculate credit using alignment reward module
+        if (planner_input_text is not None and planner_output_text is not None and
+            executor_input_text is not None and executor_output_text is not None):
+            credit = compute_alignment_reward(
+                planner_input=planner_input_text,
+                planner_output=planner_output_text,
+                executor_input=executor_input_text,
+                executor_output=executor_output_text
+            )
+            # 暂时保留原有的长度差异计算用于日志记录
+            input_diff = abs(len(planner_input_text) - len(executor_input_text))
+            output_diff = abs(len(planner_output_text) - len(executor_output_text))
+        else:
+            credit = 0.0
+            input_diff = 0
+            output_diff = 0
         
         group_credits[group_idx] = {
             'credit': credit,
             'input_diff': input_diff,
             'output_diff': output_diff,
-            'planner_input_len': planner_input_len if planner_input_len is not None else 0,
-            'planner_output_len': planner_output_len if planner_output_len is not None else 0,
-            'executor_input_len': executor_input_len if executor_input_len is not None else 0,
-            'executor_output_len': executor_output_len if executor_output_len is not None else 0
+            'planner_input_len': len(planner_input_text) if planner_input_text is not None else 0,
+            'planner_output_len': len(planner_output_text) if planner_output_text is not None else 0,
+            'executor_input_len': len(executor_input_text) if executor_input_text is not None else 0,
+            'executor_output_len': len(executor_output_text) if executor_output_text is not None else 0
         }
         
         print(f"[Credit Debug] Group {group_idx} credit: {credit} (input_diff={input_diff}, output_diff={output_diff})")
