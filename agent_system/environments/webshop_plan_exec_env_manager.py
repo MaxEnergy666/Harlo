@@ -22,16 +22,21 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         self.tasks = self.extract_task(obs)
         self.num_envs = len(infos)
         obs = self.format_obs(obs)
-        # infos = [None] * self.envs.num_envs
-        observations = {'text': self.build_text_obs(obs, infos, init=True), 
+        # IMPORTANT: Reset agent type to planner BEFORE building observations
+        self.current_agent_type = "planner"  # Start with planner
+        # Reset plan-exec memory for dual-agent system - now a list of lists, one per environment
+        self.plan_exec_memory = [[] for _ in range(self.num_envs)]
+        # Build initial observations with planner template (init=True)
+        formatted_text_obs = self.build_text_obs(obs, infos, init=True)
+        observations = {'text': formatted_text_obs, 
                         'image': None, 
                         'anchor': obs.copy()
                         }
+        # Store formatted text obs for logging in the first step
+        self._current_formatted_text_obs = formatted_text_obs
+        self._current_infos = infos
         self.pre_text_obs = obs
         self.memory.reset(batch_size = len(infos))
-        # Reset plan-exec memory for dual-agent system - now a list of lists, one per environment
-        self.plan_exec_memory = [[] for _ in range(self.num_envs)]
-        self.current_agent_type = "planner"  # Start with planner
         return observations, infos
 
     def step(self, text_actions: List[str]):
@@ -77,6 +82,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             if self.batch_id is not None:
                 step_info = {'step': len(self.plan_exec_memory[i])}
                 # Use stored formatted text observation for logging
+                # At this point, _current_formatted_text_obs should contain planner-format observation
                 if hasattr(self, '_current_formatted_text_obs') and i < len(self._current_formatted_text_obs):
                     input_text = self._current_formatted_text_obs[i]
                 else:
@@ -96,10 +102,10 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             action_clean = action.replace('\n', ' ').replace('\r', ' ')
             print(f"🔵 [PLANNER STEP]: {action_clean[:100]}{'...' if len(action_clean) > 100 else ''}")
         
-        # IMPORTANT: Call step() first with current agent type as "planner" to build correct observation
-        # Then switch to executor for the next step
+        # IMPORTANT: Set current_agent_type to "executor" BEFORE calling step()
+        # so that build_text_obs generates executor-format observation for the next turn
+        self.current_agent_type = "executor"
         result = self.step(planner_actions)
-        self.current_agent_type = "executor"  # Switch to executor next
         return result
     
     def step_executor(self, executor_actions: List[str]):
@@ -117,6 +123,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             if self.batch_id is not None:
                 step_info = {'step': len(self.plan_exec_memory[i])}
                 # Use stored formatted text observation for logging
+                # At this point, _current_formatted_text_obs should contain executor-format observation
                 if hasattr(self, '_current_formatted_text_obs') and i < len(self._current_formatted_text_obs):
                     input_text = self._current_formatted_text_obs[i]
                 else:
@@ -136,10 +143,10 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             action_clean = action.replace('\n', ' ').replace('\r', ' ')
             print(f"🟢 [EXECUTOR STEP]: {action_clean[:100]}{'...' if len(action_clean) > 100 else ''}")
         
-        # IMPORTANT: Call step() first with current agent type as "executor" to build correct observation
-        # Then switch back to planner for the next step
+        # IMPORTANT: Set current_agent_type to "planner" BEFORE calling step()
+        # so that build_text_obs generates planner-format observation for the next turn
+        self.current_agent_type = "planner"
         result = self.step(executor_actions)
-        self.current_agent_type = "planner"  # Switch back to planner next
         return result
     
     def get_current_agent_type(self) -> str:
