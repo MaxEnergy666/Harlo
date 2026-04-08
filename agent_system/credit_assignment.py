@@ -3,6 +3,29 @@ Credit assignment module for trajectory reward shaping.
 """
 from typing import List, Dict, Tuple
 import numpy as np
+import sys
+from pathlib import Path
+
+# 添加 thought_align 到路径
+sys.path.insert(0, str(Path(__file__).parent.parent / "thought_align"))
+
+from pmi_calculator import PMICalculator, load_reference_states
+
+
+# 全局 pMI 计算器实例（延迟初始化）
+_pmi_calculator = None
+_reference_states = None
+
+
+def get_pmi_calculator():
+    """获取或初始化 pMI 计算器"""
+    global _pmi_calculator, _reference_states
+    if _pmi_calculator is None:
+        print("[Credit] Initializing PMI calculator...")
+        _pmi_calculator = PMICalculator()
+        _reference_states = load_reference_states("/root/EXPERIMENT.TA.Webshop/thought_align/training_states")
+        print("[Credit] PMI calculator initialized!")
+    return _pmi_calculator, _reference_states
 
 
 def compute_alignment_reward(
@@ -14,8 +37,8 @@ def compute_alignment_reward(
     """
     对齐奖励模块：计算Planner和Executor之间的对齐奖励。
     
-    输入一对Planner和Executor各自的输入输出文本，输出一个数值作为对齐奖励。
-    暂时留空内部实现，返回0。
+    使用 pMI diff 值作为对齐奖励，pMI diff 值 * 0.1 作为最终奖励。
+    pMI diff = pMI(z_p_plan, z_e_after_plan) - pMI(z_p_plan, z_e_before_plan)
     
     Args:
         planner_input: Planner的输入文本
@@ -24,17 +47,38 @@ def compute_alignment_reward(
         executor_output: Executor的输出文本
         
     Returns:
-        对齐奖励值（目前固定返回0）
+        对齐奖励值（pMI diff * 0.1）
     """
-    # TODO: 实现对齐奖励的计算逻辑
-    return 0.0
+    try:
+        calculator, reference_states = get_pmi_calculator()
+        
+        results = calculator.calculate_pmi(
+            planner_input=planner_input,
+            planner_output=planner_output,
+            executor_input=executor_input,
+            executor_output=executor_output,
+            reference_states=reference_states
+        )
+        
+        # 使用 pmi_diff 作为奖励
+        pmi_diff = results['pmi_diff']
+        reward = pmi_diff * 0.1
+        
+        print(f"[Credit] pMI diff: {pmi_diff:.6f}, Reward: {reward:.6f}")
+        
+        return reward
+        
+    except Exception as e:
+        print(f"[Credit] Error computing alignment reward: {e}")
+        return 0.0
 
 
 def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[List[float], List[Dict]]:
     """
-    Assign credit based on planner-executor input and output length differences.
+    Assign credit based on planner-executor pMI alignment.
     For each planner-executor pair:
-    credit = |len(planner_input) - len(executor_input)| + |len(planner_output) - len(executor_output)|
+    credit = pMI_diff * 0.1
+    where pMI_diff = pMI(z_p_plan, z_e_after_plan) - pMI(z_p_plan, z_e_before_plan)
     
     Args:
         trajectory: List of step data, containing 'agent_type', 'text_actions', 'input_texts' fields
@@ -110,7 +154,7 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
         for step_info in group:
             print(f"  - Step {step_info['step']} ({step_info['agent_type']}): input_len={step_info['input_length']}, output_len={step_info['output_length']}")
     
-    # Second pass: calculate credits using alignment reward module
+    # Second pass: calculate credits using pMI alignment reward module
     group_credits = {}
     for group_idx, group in enumerate(groups):
         planner_input_text = None
@@ -126,7 +170,7 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
                 executor_input_text = step_info['input_text']
                 executor_output_text = step_info['output_text']
         
-        # Calculate credit using alignment reward module
+        # Calculate credit using pMI alignment reward module
         if (planner_input_text is not None and planner_output_text is not None and
             executor_input_text is not None and executor_output_text is not None):
             credit = compute_alignment_reward(
@@ -135,25 +179,41 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
                 executor_input=executor_input_text,
                 executor_output=executor_output_text
             )
-            # 暂时保留原有的长度差异计算用于日志记录
-            input_diff = abs(len(planner_input_text) - len(executor_input_text))
-            output_diff = abs(len(planner_output_text) - len(executor_output_text))
+            # 同时记录 pMI 值用于日志
+            try:
+                calculator, reference_states = get_pmi_calculator()
+                results = calculator.calculate_pmi(
+                    planner_input=planner_input_text,
+                    planner_output=planner_output_text,
+                    executor_input=executor_input_text,
+                    executor_output=executor_output_text,
+                    reference_states=reference_states
+                )
+                pmi_after = results['pmi_after']
+                pmi_before = results['pmi_before']
+                pmi_diff = results['pmi_diff']
+            except Exception as e:
+                pmi_after = 0.0
+                pmi_before = 0.0
+                pmi_diff = 0.0
         else:
             credit = 0.0
-            input_diff = 0
-            output_diff = 0
+            pmi_after = 0.0
+            pmi_before = 0.0
+            pmi_diff = 0.0
         
         group_credits[group_idx] = {
             'credit': credit,
-            'input_diff': input_diff,
-            'output_diff': output_diff,
+            'pmi_after': pmi_after,
+            'pmi_before': pmi_before,
+            'pmi_diff': pmi_diff,
             'planner_input_len': len(planner_input_text) if planner_input_text is not None else 0,
             'planner_output_len': len(planner_output_text) if planner_output_text is not None else 0,
             'executor_input_len': len(executor_input_text) if executor_input_text is not None else 0,
             'executor_output_len': len(executor_output_text) if executor_output_text is not None else 0
         }
         
-        print(f"[Credit Debug] Group {group_idx} credit: {credit} (input_diff={input_diff}, output_diff={output_diff})")
+        print(f"[Credit Debug] Group {group_idx} credit: {credit:.6f} (pmi_after={pmi_after:.6f}, pmi_before={pmi_before:.6f}, pmi_diff={pmi_diff:.6f})")
     
     # Third pass: assign credits to each step
     current_group_idx = -1
@@ -167,7 +227,7 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
         
         # Get credit for this group
         group_credit_info = group_credits.get(current_group_idx, {
-            'credit': 0, 'input_diff': 0, 'output_diff': 0,
+            'credit': 0, 'pmi_after': 0, 'pmi_before': 0, 'pmi_diff': 0,
             'planner_input_len': 0, 'planner_output_len': 0,
             'executor_input_len': 0, 'executor_output_len': 0
         })
@@ -189,8 +249,9 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
             'agent_type': agent_type,
             'group': current_group_idx,
             'credit_bonus': credit,
-            'input_diff': group_credit_info['input_diff'],
-            'output_diff': group_credit_info['output_diff'],
+            'pmi_after': group_credit_info['pmi_after'],
+            'pmi_before': group_credit_info['pmi_before'],
+            'pmi_diff': group_credit_info['pmi_diff'],
             'input_length': input_length,
             'output_length': output_length,
             'planner_input_len': group_credit_info['planner_input_len'],
