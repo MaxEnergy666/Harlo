@@ -225,41 +225,151 @@ def generate_training_data(
     }
 
 
+def generate_training_data_multi_batch(
+    batch_dirs: List[str],
+    output_dir: str,
+    output_filename: str = "training_data.jsonl"
+) -> Dict[str, Any]:
+    """
+    从多个批次目录生成训练数据
+
+    Args:
+        batch_dirs: 批次目录路径列表
+        output_dir: 输出目录
+        output_filename: 输出文件名
+
+    Returns:
+        统计信息字典
+    """
+    all_samples = []
+    batch_stats = []
+    total_files = 0
+
+    for batch_dir in sorted(batch_dirs):
+        if not os.path.exists(batch_dir):
+            print(f"Warning: Batch directory not found, skipping: {batch_dir}")
+            continue
+
+        batch_name = os.path.basename(batch_dir)
+        print(f"\nProcessing batch: {batch_name}")
+
+        # 查找该批次下的所有 JSONL 文件
+        jsonl_files = find_all_jsonl_files(batch_dir)
+
+        if not jsonl_files:
+            print(f"  Warning: No JSONL files found in {batch_dir}")
+            continue
+
+        print(f"  Found {len(jsonl_files)} JSONL files")
+
+        batch_samples = []
+        file_stats = []
+
+        for input_file in sorted(jsonl_files):
+            filename = os.path.basename(input_file)
+
+            records = parse_jsonl_file(input_file)
+            pairs = pair_planner_executor(records)
+
+            for sample in pairs:
+                sample["metadata"]["source_file"] = filename
+                sample["metadata"]["batch_name"] = batch_name
+
+            batch_samples.extend(pairs)
+            file_stats.append({
+                "file": filename,
+                "samples": len(pairs)
+            })
+
+        all_samples.extend(batch_samples)
+        total_files += len(jsonl_files)
+
+        batch_stats.append({
+            "batch_name": batch_name,
+            "files": len(jsonl_files),
+            "samples": len(batch_samples),
+            "file_stats": file_stats
+        })
+
+        print(f"  -> Generated {len(batch_samples)} training samples from {batch_name}")
+
+    # 写入合并的输出文件
+    os.makedirs(output_dir, exist_ok=True)
+    output_path = os.path.join(output_dir, output_filename)
+
+    with open(output_path, 'w', encoding='utf-8') as f:
+        for sample in all_samples:
+            f.write(json.dumps(sample, ensure_ascii=False) + '\n')
+
+    print(f"\n{'='*50}")
+    print(f"Total training samples: {len(all_samples)}")
+    print(f"Total files processed: {total_files}")
+    print(f"Total batches: {len(batch_stats)}")
+    print(f"Output saved to: {output_path}")
+    print(f"{'='*50}")
+
+    return {
+        "total_samples": len(all_samples),
+        "total_files": total_files,
+        "total_batches": len(batch_stats),
+        "batch_stats": batch_stats,
+        "output_path": output_path
+    }
+
+
 def main():
     """主函数"""
     # 配置路径
     base_dir = "/root/EXPERIMENT.TA.Webshop"
-    batch_dir = os.path.join(base_dir, "logs", "batch_20260318_234129")
+    logs_dir = os.path.join(base_dir, "logs")
     output_dir = os.path.join(base_dir, "thought_align")
-    
-    # 检查批次目录是否存在
-    if not os.path.exists(batch_dir):
-        print(f"Error: Batch directory not found: {batch_dir}")
-        # 尝试查找最新的批次目录
-        logs_dir = os.path.join(base_dir, "logs")
-        if os.path.exists(logs_dir):
-            batches = [d for d in os.listdir(logs_dir) if d.startswith("batch_")]
-            if batches:
-                latest_batch = sorted(batches)[-1]
-                batch_dir = os.path.join(logs_dir, latest_batch)
-                print(f"Using latest batch: {batch_dir}")
-    
+
+    # 查找所有 batch 目录（限制最多10个）
+    batch_dirs = []
+    if os.path.exists(logs_dir):
+        for item in os.listdir(logs_dir):
+            item_path = os.path.join(logs_dir, item)
+            if os.path.isdir(item_path) and item.startswith("batch_"):
+                batch_dirs.append(item_path)
+
+    # 限制最多处理10个batch
+    MAX_BATCHES = 10
+    if len(batch_dirs) > MAX_BATCHES:
+        print(f"Warning: Found {len(batch_dirs)} batches, limiting to first {MAX_BATCHES}")
+        batch_dirs = sorted(batch_dirs)[:MAX_BATCHES]
+
+    if not batch_dirs:
+        print(f"Error: No batch directories found in {logs_dir}")
+        print("Please check if the logs directory exists and contains batch_* folders.")
+        return
+
+    print(f"Found {len(batch_dirs)} batch directories:")
+    for batch_dir in sorted(batch_dirs):
+        print(f"  - {os.path.basename(batch_dir)}")
+
     # 生成训练数据
-    stats = generate_training_data(
-        batch_dir=batch_dir,
+    stats = generate_training_data_multi_batch(
+        batch_dirs=batch_dirs,
         output_dir=output_dir,
         output_filename="training_data.jsonl"
     )
-    
-    # 打印统计信息
-    print("\n=== Statistics ===")
-    print(f"Files processed: {stats['files_processed']}")
+
+    # 打印详细统计信息
+    print("\n=== Detailed Statistics ===")
     print(f"Total samples: {stats['total_samples']}")
-    
-    if stats.get('file_stats'):
-        print("\nPer-file breakdown:")
-        for stat in stats['file_stats']:
-            print(f"  {stat['file']}: {stat['samples']} samples")
+    print(f"Total files: {stats['total_files']}")
+    print(f"Total batches: {stats['total_batches']}")
+
+    if stats.get('batch_stats'):
+        print("\nPer-batch breakdown:")
+        for batch_stat in stats['batch_stats']:
+            print(f"\n  {batch_stat['batch_name']}:")
+            print(f"    Files: {batch_stat['files']}")
+            print(f"    Samples: {batch_stat['samples']}")
+            if batch_stat.get('file_stats'):
+                print("    File details:")
+                for file_stat in batch_stat['file_stats']:
+                    print(f"      - {file_stat['file']}: {file_stat['samples']} samples")
 
 
 if __name__ == "__main__":
