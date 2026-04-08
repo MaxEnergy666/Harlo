@@ -133,3 +133,5 @@ data/
 *ports
 
 thought_align/training_data.jsonl
+thought_align/training_states/
+thought_align/pmi_results/
