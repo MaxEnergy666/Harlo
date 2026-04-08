@@ -14,11 +14,13 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         self.current_agent_type = "planner"  # Track current agent: "planner" or "executor"
         self.logger = get_plan_exec_logger()  # Initialize logger
         self.batch_id = None  # Track current batch ID
+        self.num_envs = None  # Will be set in reset
         super().__init__(envs, projection_f, config)
     
     def reset(self, kwargs) -> Dict[str, Any]:
         obs, infos = self.envs.reset()
         self.tasks = self.extract_task(obs)
+        self.num_envs = len(infos)
         obs = self.format_obs(obs)
         # infos = [None] * self.envs.num_envs
         observations = {'text': self.build_text_obs(obs, infos, init=True), 
@@ -27,8 +29,8 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                         }
         self.pre_text_obs = obs
         self.memory.reset(batch_size = len(infos))
-        # Reset plan-exec memory for dual-agent system
-        self.plan_exec_memory = []
+        # Reset plan-exec memory for dual-agent system - now a list of lists, one per environment
+        self.plan_exec_memory = [[] for _ in range(self.num_envs)]
         self.current_agent_type = "planner"  # Start with planner
         return observations, infos
 
@@ -62,10 +64,10 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
     
     def step_planner(self, planner_actions: List[str]):
         """Handle planner step - planner creates plans"""
-        # Store planner action
+        # Store planner action for each environment separately
         for i, action in enumerate(planner_actions):
-            self.plan_exec_memory.append({
-                'step': len(self.plan_exec_memory),
+            self.plan_exec_memory[i].append({
+                'step': len(self.plan_exec_memory[i]),
                 'agent_type': 'planner',
                 'action': action,
                 'timestamp': None
@@ -73,7 +75,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             
             # Log to file if batch_id is set
             if self.batch_id is not None:
-                step_info = {'step': len(self.plan_exec_memory)}
+                step_info = {'step': len(self.plan_exec_memory[i])}
                 # Use stored formatted text observation for logging
                 if hasattr(self, '_current_formatted_text_obs') and i < len(self._current_formatted_text_obs):
                     input_text = self._current_formatted_text_obs[i]
@@ -94,15 +96,18 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             action_clean = action.replace('\n', ' ').replace('\r', ' ')
             print(f"🔵 [PLANNER STEP]: {action_clean[:100]}{'...' if len(action_clean) > 100 else ''}")
         
+        # IMPORTANT: Call step() first with current agent type as "planner" to build correct observation
+        # Then switch to executor for the next step
+        result = self.step(planner_actions)
         self.current_agent_type = "executor"  # Switch to executor next
-        return self.step(planner_actions)
+        return result
     
     def step_executor(self, executor_actions: List[str]):
         """Handle executor step - executor executes actions based on plans"""
-        # Store executor action  
+        # Store executor action for each environment separately
         for i, action in enumerate(executor_actions):
-            self.plan_exec_memory.append({
-                'step': len(self.plan_exec_memory),
+            self.plan_exec_memory[i].append({
+                'step': len(self.plan_exec_memory[i]),
                 'agent_type': 'executor', 
                 'action': action,
                 'timestamp': None
@@ -110,7 +115,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             
             # Log to file if batch_id is set
             if self.batch_id is not None:
-                step_info = {'step': len(self.plan_exec_memory)}
+                step_info = {'step': len(self.plan_exec_memory[i])}
                 # Use stored formatted text observation for logging
                 if hasattr(self, '_current_formatted_text_obs') and i < len(self._current_formatted_text_obs):
                     input_text = self._current_formatted_text_obs[i]
@@ -131,8 +136,11 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             action_clean = action.replace('\n', ' ').replace('\r', ' ')
             print(f"🟢 [EXECUTOR STEP]: {action_clean[:100]}{'...' if len(action_clean) > 100 else ''}")
         
+        # IMPORTANT: Call step() first with current agent type as "executor" to build correct observation
+        # Then switch back to planner for the next step
+        result = self.step(executor_actions)
         self.current_agent_type = "planner"  # Switch back to planner next
-        return self.step(executor_actions)
+        return result
     
     def get_current_agent_type(self) -> str:
         """Get the current agent type for trajectory collection"""
@@ -225,9 +233,10 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                         current_observation=text_obs[i]
                     )
             elif self.current_agent_type == "executor":
-                # Use executor template - need to find the latest planner plan
+                # Use executor template - need to find the latest planner plan for this specific environment
                 latest_plan = ""
-                for memory_item in reversed(self.plan_exec_memory):
+                # Search in this environment's memory (plan_exec_memory[i])
+                for memory_item in reversed(self.plan_exec_memory[i]):
                     if memory_item['agent_type'] == 'planner':
                         latest_plan = self.extract_plan_from_planner_output(memory_item['action'])
                         break
