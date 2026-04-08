@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-使用 LMI (Latent Mutual Information) 方法计算 z_p_plan 和 z_e_after_plan 之间的点互信息 (pMI)
+使用 LMI (Latent Mutual Information) 方法计算 z_p_plan 和 z_e_after_plan / z_e_before_plan 之间的点互信息 (pMI)
 
 流程:
-1. 从 collect_training_states.py 生成的状态中加载 planner_plan_states 和 executor_after_plan_states
-2. 使用配对自编码器 (AECross) 将高维状态映射到低维潜在空间
-3. 在潜在空间上使用 KSG 估计器计算每个样本的 pMI
+1. 从 collect_training_states.py 生成的状态中加载 planner_plan_states 和 executor_before/after_plan_states
+2. 训练时混合使用两组数据 (z_p_plan vs z_e_after_plan 和 z_p_plan vs z_e_before_plan)
+3. 使用配对自编码器 (AECross) 将高维状态映射到低维潜在空间
+4. 在潜在空间上使用 KSG 估计器计算每个样本的 pMI
 """
 
 from __future__ import annotations
@@ -20,17 +21,17 @@ from lmi import lmi, ksg
 
 
 # ==================== 配置参数（请填写）====================
-# 状态目录（包含 planner_plan_states.pt 和 executor_after_plan_states.pt）
-STATES_DIR = "/root/EXPERIMENT.TA.Webshop/thought_align/training_states"  # 例如: "thought_align/training_states"
+# 状态目录（包含 planner_plan_states.pt 和 executor_before/after_plan_states.pt）
+STATES_DIR = "/root/EXPERIMENT.TA.Webshop/thought_align/training_states"
 
 # 输出目录
 OUTPUT_DIR = "/root/EXPERIMENT.TA.Webshop/thought_align/pmi_results"
 
 # 模式: 'train' 或 'inference'
-MODE = "inference"
+MODE = "train"
 
 # 模型权重保存/加载路径（inference 模式必需）
-MODEL_PATH = "/root/EXPERIMENT.TA.Webshop/thought_align/pmi_model.pt"  # 例如: "thought_align/plan_pmi_model.pt"
+MODEL_PATH = "/root/EXPERIMENT.TA.Webshop/thought_align/pmi_model.pt"
 
 # 自编码器正则化类型
 REGULARIZER = "models.AECross"
@@ -57,7 +58,7 @@ LR = 0.0001
 EPOCHS = 300
 
 # 早停耐心值
-PATIENCE = 30
+PATIENCE = 100
 
 # 是否静默训练
 QUIET = False
@@ -67,40 +68,141 @@ SAMPLE_IDX = None
 # =========================================================
 
 
-def load_states(states_dir: str) -> Tuple[torch.Tensor, torch.Tensor]:
-    """加载 planner_plan_states 和 executor_after_plan_states"""
+def load_all_states(states_dir: str) -> Dict[str, np.ndarray]:
+    """
+    加载所有状态: planner_plan_states, executor_before_plan_states, executor_after_plan_states
+    
+    Returns:
+        {
+            'z_p_plan': (N, hidden_size),
+            'z_e_before_plan': (N, hidden_size),
+            'z_e_after_plan': (N, hidden_size)
+        }
+    """
     states_path = Path(states_dir)
     
     planner_states = torch.load(states_path / "planner_plan_states.pt")
-    executor_states = torch.load(states_path / "executor_after_plan_states.pt")
+    executor_before_states = torch.load(states_path / "executor_before_plan_states.pt")
+    executor_after_states = torch.load(states_path / "executor_after_plan_states.pt")
     
     print(f"Loaded planner_plan_states: {planner_states.shape}")
-    print(f"Loaded executor_after_plan_states: {executor_states.shape}")
+    print(f"Loaded executor_before_plan_states: {executor_before_states.shape}")
+    print(f"Loaded executor_after_plan_states: {executor_after_states.shape}")
     
-    assert planner_states.shape[0] == executor_states.shape[0], "Planner and executor must have same number of examples"
-    assert planner_states.shape[1] == executor_states.shape[1], "Planner and executor must have same hidden size"
+    n_samples = planner_states.shape[0]
+    assert executor_before_states.shape[0] == n_samples, "Before states must have same number of examples"
+    assert executor_after_states.shape[0] == n_samples, "After states must have same number of examples"
     
-    return planner_states, executor_states
+    return {
+        'z_p_plan': planner_states.cpu().numpy(),
+        'z_e_before_plan': executor_before_states.cpu().numpy(),
+        'z_e_after_plan': executor_after_states.cpu().numpy()
+    }
 
 
-def calculate_pmi_with_lmi(
-    z_p_plan: np.ndarray,
-    z_e_after_plan: np.ndarray,
+def mix_states_for_training(states: Dict[str, np.ndarray]) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    混合两组数据用于训练:
+    - z_p_plan vs z_e_after_plan
+    - z_p_plan vs z_e_before_plan
+    
+    Returns:
+        X_mixed: (2N, hidden_size) - 重复的 planner states
+        Y_mixed: (2N, hidden_size) - 混合的 before 和 after states
+    """
+    z_p = states['z_p_plan']
+    z_e_before = states['z_e_before_plan']
+    z_e_after = states['z_e_after_plan']
+    
+    n = z_p.shape[0]
+    
+    # 重复 z_p: [z_p, z_p]
+    X_mixed = np.concatenate([z_p, z_p], axis=0)
+    
+    # 混合 z_e: [z_e_after, z_e_before]
+    Y_mixed = np.concatenate([z_e_after, z_e_before], axis=0)
+    
+    print(f"\nMixed training data:")
+    print(f"  X (planner): {X_mixed.shape}")
+    print(f"  Y (executor mixed): {Y_mixed.shape}")
+    print(f"  First {n} samples: z_p_plan vs z_e_after_plan")
+    print(f"  Last {n} samples: z_p_plan vs z_e_before_plan")
+    
+    return X_mixed, Y_mixed
+
+
+def split_mixed_results(
+    pmi_estimates: np.ndarray,
+    latent_Zx: np.ndarray,
+    latent_Zy: np.ndarray,
+    n_original: int
+) -> Dict[str, Dict]:
+    """
+    将混合数据的结果拆分为两组
+    
+    Args:
+        pmi_estimates: (2N,) 混合的 pMI 估计
+        latent_Zx: (2N, N_dims) 混合的潜在空间表示
+        latent_Zy: (2N, N_dims) 混合的潜在空间表示
+        n_original: 原始样本数 N
+    
+    Returns:
+        {
+            'after': {'pmi': (N,), 'Zx': (N, N_dims), 'Zy': (N, N_dims)},
+            'before': {'pmi': (N,), 'Zx': (N, N_dims), 'Zy': (N, N_dims)}
+        }
+    """
+    return {
+        'after': {
+            'pmi': pmi_estimates[:n_original],
+            'Zx': latent_Zx[:n_original],
+            'Zy': latent_Zy[:n_original]
+        },
+        'before': {
+            'pmi': pmi_estimates[n_original:],
+            'Zx': latent_Zx[n_original:],
+            'Zy': latent_Zy[n_original:]
+        }
+    }
+
+
+def calculate_pmi_with_lmi_mixed(
+    states: Dict[str, np.ndarray],
     mode: str = 'train'
 ) -> Dict:
-    """使用 LMI 方法计算 z_p_plan 和 z_e_after_plan 之间的点互信息"""
+    """
+    使用 LMI 方法计算 pMI，训练时混合使用两组数据
+    
+    Args:
+        states: 包含 z_p_plan, z_e_before_plan, z_e_after_plan 的字典
+        mode: 'train' 或 'inference'
+    
+    Returns:
+        results: 包含两组 pMI 结果的字典
+    """
+    z_p_plan = states['z_p_plan']
+    z_e_before_plan = states['z_e_before_plan']
+    z_e_after_plan = states['z_e_after_plan']
+    n_samples = z_p_plan.shape[0]
+    
     print(f"\n{'='*60}")
     print(f"Calculating pMI using LMI method (mode={mode})...")
     print(f"{'='*60}")
-    print(f"Input shapes: Z_p_plan={z_p_plan.shape}, Z_e_after_plan={z_e_after_plan.shape}")
+    print(f"Original data shapes:")
+    print(f"  Z_p_plan: {z_p_plan.shape}")
+    print(f"  Z_e_before_plan: {z_e_before_plan.shape}")
+    print(f"  Z_e_after_plan: {z_e_after_plan.shape}")
     print(f"Regularizer: {REGULARIZER}")
     print(f"Latent dim: {N_DIMS}")
-    print(f"Validation split: {VALIDATION_SPLIT}")
     
     if mode == 'train':
+        # 训练模式：混合两组数据
+        X_mixed, Y_mixed = mix_states_for_training(states)
+        
+        print(f"\nTraining on mixed data...")
         pmi_estimates, (Zx, Zy), model = lmi.lmi(
-            z_p_plan,
-            z_e_after_plan,
+            X_mixed,
+            Y_mixed,
             regularizer=REGULARIZER,
             alpha=ALPHA,
             lam=LAM,
@@ -114,56 +216,110 @@ def calculate_pmi_with_lmi(
             quiet=QUIET
         )
         
+        # 保存模型
         if MODEL_PATH is not None:
             lmi.save_model(model, MODEL_PATH, REGULARIZER, N_DIMS, ALPHA, LAM)
+        
+        # 拆分结果
+        Zx_np = Zx.cpu().numpy() if torch.is_tensor(Zx) else Zx
+        Zy_np = Zy.cpu().numpy() if torch.is_tensor(Zy) else Zy
+        split_results = split_mixed_results(pmi_estimates, Zx_np, Zy_np, n_samples)
+        
+        # 计算整体统计
+        valid_pmi_after = split_results['after']['pmi'][~np.isnan(split_results['after']['pmi'])]
+        valid_pmi_before = split_results['before']['pmi'][~np.isnan(split_results['before']['pmi'])]
+        
+        mean_pmi_after = np.mean(valid_pmi_after) if len(valid_pmi_after) > 0 else 0.0
+        mean_pmi_before = np.mean(valid_pmi_before) if len(valid_pmi_before) > 0 else 0.0
+        
+        overall_mi_after = ksg.mi(split_results['after']['Zx'], split_results['after']['Zy'])
+        overall_mi_before = ksg.mi(split_results['before']['Zx'], split_results['before']['Zy'])
+        
+        if isinstance(overall_mi_after, np.ndarray):
+            overall_mi_after = float(np.mean(overall_mi_after))
+        if isinstance(overall_mi_before, np.ndarray):
+            overall_mi_before = float(np.mean(overall_mi_before))
+        
+        print(f"\n{'='*60}")
+        print("Training Completed!")
+        print(f"{'='*60}")
+        print(f"After-plan results:")
+        print(f"  Mean pMI: {mean_pmi_after:.6f}")
+        print(f"  Overall MI: {overall_mi_after:.6f}")
+        print(f"Before-plan results:")
+        print(f"  Mean pMI: {mean_pmi_before:.6f}")
+        print(f"  Overall MI: {overall_mi_before:.6f}")
+        
+        return {
+            'after': {
+                'pmi_estimates': split_results['after']['pmi'],
+                'mean_pmi': mean_pmi_after,
+                'overall_mi': overall_mi_after,
+                'latent_Zx': split_results['after']['Zx'],
+                'latent_Zy': split_results['after']['Zy'],
+            },
+            'before': {
+                'pmi_estimates': split_results['before']['pmi'],
+                'mean_pmi': mean_pmi_before,
+                'overall_mi': overall_mi_before,
+                'latent_Zx': split_results['before']['Zx'],
+                'latent_Zy': split_results['before']['Zy'],
+            },
+            'n_samples': n_samples,
+            'model': model
+        }
     
     elif mode == 'inference':
+        # 推理模式：分别计算两组 pMI
         if MODEL_PATH is None:
             raise ValueError("MODEL_PATH must be provided in inference mode")
         
         model = lmi.load_model(MODEL_PATH)
         
-        Xs = torch.from_numpy(np.nan_to_num((z_p_plan - z_p_plan.mean(axis=0)) / z_p_plan.std(axis=0))).float()
-        Ys = torch.from_numpy(np.nan_to_num((z_e_after_plan - z_e_after_plan.mean(axis=0)) / z_e_after_plan.std(axis=0))).float()
-        Xs = torch.clip(Xs, min=-10, max=10)
-        Ys = torch.clip(Ys, min=-10, max=10)
+        results = {}
+        for name, z_e in [('after', z_e_after_plan), ('before', z_e_before_plan)]:
+            print(f"\nInferencing {name}-plan pMI...")
+            
+            # 标准化
+            Xs = torch.from_numpy(np.nan_to_num((z_p_plan - z_p_plan.mean(axis=0)) / z_p_plan.std(axis=0))).float()
+            Ys = torch.from_numpy(np.nan_to_num((z_e - z_e.mean(axis=0)) / z_e.std(axis=0))).float()
+            Xs = torch.clip(Xs, min=-10, max=10)
+            Ys = torch.clip(Ys, min=-10, max=10)
+            
+            # 编码
+            Zx, Zy = lmi.encode_with_model(model, Xs, Ys)
+            Zx_np = Zx.cpu().numpy() if torch.is_tensor(Zx) else Zx
+            Zy_np = Zy.cpu().numpy() if torch.is_tensor(Zy) else Zy
+            
+            # 计算 pMI
+            pmi_estimates = ksg.mi(Zx_np, Zy_np)
+            valid_pmi = pmi_estimates[~np.isnan(pmi_estimates)]
+            mean_pmi = np.mean(valid_pmi) if len(valid_pmi) > 0 else 0.0
+            overall_mi = ksg.mi(Zx_np, Zy_np)
+            
+            if isinstance(overall_mi, np.ndarray):
+                overall_mi = float(np.mean(overall_mi))
+            
+            results[name] = {
+                'pmi_estimates': pmi_estimates,
+                'mean_pmi': mean_pmi,
+                'overall_mi': overall_mi,
+                'latent_Zx': Zx_np,
+                'latent_Zy': Zy_np,
+            }
+            
+            print(f"  Mean pMI: {mean_pmi:.6f}")
+            print(f"  Overall MI: {overall_mi:.6f}")
         
-        Zx, Zy = lmi.encode_with_model(model, Xs, Ys)
-        
-        Zx_np = Zx.cpu().numpy() if torch.is_tensor(Zx) else Zx
-        Zy_np = Zy.cpu().numpy() if torch.is_tensor(Zy) else Zy
-        pmi_estimates = ksg.mi(Zx_np, Zy_np)
+        return {
+            'after': results['after'],
+            'before': results['before'],
+            'n_samples': n_samples,
+            'model': model
+        }
     
     else:
         raise ValueError(f"Unknown mode: {mode}. Must be 'train' or 'inference'")
-    
-    print(f"\n{'='*60}")
-    print("LMI Processing Completed!")
-    print(f"{'='*60}")
-    print(f"Latent space shapes: Zx={Zx.shape}, Zy={Zy.shape}")
-    
-    valid_pmi = pmi_estimates[~np.isnan(pmi_estimates)]
-    mean_pmi = np.mean(valid_pmi) if len(valid_pmi) > 0 else 0.0
-    
-    Zx_np = Zx.cpu().numpy() if torch.is_tensor(Zx) else Zx
-    Zy_np = Zy.cpu().numpy() if torch.is_tensor(Zy) else Zy
-    overall_mi = ksg.mi(Zx_np, Zy_np)
-    
-    if isinstance(overall_mi, np.ndarray):
-        overall_mi = float(np.mean(overall_mi))
-    
-    print(f"Mean pMI: {mean_pmi:.6f}")
-    print(f"Overall MI (all samples): {overall_mi:.6f}")
-    
-    return {
-        'pmi_estimates': pmi_estimates,
-        'mean_pmi': mean_pmi,
-        'overall_mi': overall_mi,
-        'latent_Zx': Zx_np,
-        'latent_Zy': Zy_np,
-        'n_samples': len(z_p_plan),
-        'n_validation': len(valid_pmi),
-    }
 
 
 def calculate_single_sample_pmi(
@@ -213,46 +369,29 @@ def main():
     out_dir = Path(OUTPUT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
     
-    # 加载状态
+    # 加载所有状态
     print("=" * 60)
     print("Loading states...")
     print("=" * 60)
-    planner_states, executor_states = load_states(STATES_DIR)
-    
-    z_p_plan = planner_states.cpu().numpy()
-    z_e_after_plan = executor_states.cpu().numpy()
-    
-    print(f"\nZ_p_plan shape: {z_p_plan.shape}")
-    print(f"Z_e_after_plan shape: {z_e_after_plan.shape}")
+    states = load_all_states(STATES_DIR)
     
     # 计算 pMI
-    results = calculate_pmi_with_lmi(z_p_plan, z_e_after_plan, mode=MODE)
+    results = calculate_pmi_with_lmi_mixed(states, mode=MODE)
     
-    # 如果指定了特定样本，计算该样本的 pMI
+    # 如果指定了特定样本，计算该样本的两组 pMI
     if SAMPLE_IDX is not None:
         print(f"\n{'='*60}")
         print(f"Calculating pMI for sample {SAMPLE_IDX}...")
         print(f"{'='*60}")
         
-        if MODE == 'train':
-            _, _, model = lmi.lmi(
-                z_p_plan,
-                z_e_after_plan,
-                regularizer=REGULARIZER,
-                alpha=ALPHA,
-                lam=LAM,
-                N_dims=N_DIMS,
-                validation_split=VALIDATION_SPLIT,
-                batch_size=BATCH_SIZE,
-                lr=LR,
-                epochs=EPOCHS,
-                patience=PATIENCE,
-                quiet=QUIET
-            )
-        else:
-            model = lmi.load_model(MODEL_PATH)
+        z_p_plan = states['z_p_plan']
+        z_e_before_plan = states['z_e_before_plan']
+        z_e_after_plan = states['z_e_after_plan']
         
-        single_pmi = calculate_single_sample_pmi(
+        model = results['model']
+        
+        # 计算 after-plan pMI
+        single_pmi_after = calculate_single_sample_pmi(
             model,
             z_p_plan[SAMPLE_IDX],
             z_e_after_plan[SAMPLE_IDX],
@@ -261,9 +400,29 @@ def main():
             k=3
         )
         
-        print(f"Sample {SAMPLE_IDX} pMI: {single_pmi:.6f}")
-        results['single_sample_pmi'] = single_pmi
-        results['single_sample_idx'] = SAMPLE_IDX
+        # 计算 before-plan pMI
+        single_pmi_before = calculate_single_sample_pmi(
+            model,
+            z_p_plan[SAMPLE_IDX],
+            z_e_before_plan[SAMPLE_IDX],
+            z_p_plan,
+            z_e_before_plan,
+            k=3
+        )
+        
+        pmi_diff = single_pmi_after - single_pmi_before
+        
+        print(f"Sample {SAMPLE_IDX} results:")
+        print(f"  pMI (z_p_plan, z_e_after_plan): {single_pmi_after:.6f}")
+        print(f"  pMI (z_p_plan, z_e_before_plan): {single_pmi_before:.6f}")
+        print(f"  pMI difference (after - before): {pmi_diff:.6f}")
+        
+        results['single_sample'] = {
+            'idx': SAMPLE_IDX,
+            'pmi_after': single_pmi_after,
+            'pmi_before': single_pmi_before,
+            'pmi_diff': pmi_diff
+        }
     
     # 保存结果
     print(f"\n{'='*60}")
@@ -271,10 +430,15 @@ def main():
     print(f"{'='*60}")
     
     json_results = {
-        'mean_pmi': float(results['mean_pmi']),
-        'overall_mi': float(results['overall_mi']),
+        'after': {
+            'mean_pmi': float(results['after']['mean_pmi']),
+            'overall_mi': float(results['after']['overall_mi']),
+        },
+        'before': {
+            'mean_pmi': float(results['before']['mean_pmi']),
+            'overall_mi': float(results['before']['overall_mi']),
+        },
         'n_samples': int(results['n_samples']),
-        'n_validation': int(results['n_validation']),
         'N_dims': int(N_DIMS),
         'regularizer': str(REGULARIZER),
         'alpha': float(ALPHA),
@@ -286,8 +450,12 @@ def main():
         json_results['model_path'] = str(MODEL_PATH)
     
     if SAMPLE_IDX is not None:
-        json_results['single_sample_pmi'] = float(results['single_sample_pmi'])
-        json_results['single_sample_idx'] = int(SAMPLE_IDX)
+        json_results['single_sample'] = {
+            'idx': int(results['single_sample']['idx']),
+            'pmi_after': float(results['single_sample']['pmi_after']),
+            'pmi_before': float(results['single_sample']['pmi_before']),
+            'pmi_diff': float(results['single_sample']['pmi_diff'])
+        }
     
     json_path = out_dir / "pmi_results.json"
     with open(json_path, 'w') as f:
@@ -297,8 +465,8 @@ def main():
     print(f"\n{'='*60}")
     print("All done!")
     print(f"{'='*60}")
-    print(f"Mean pMI: {results['mean_pmi']:.6f}")
-    print(f"Overall MI: {results['overall_mi']:.6f}")
+    print(f"After-plan Mean pMI: {results['after']['mean_pmi']:.6f}")
+    print(f"Before-plan Mean pMI: {results['before']['mean_pmi']:.6f}")
 
 
 if __name__ == "__main__":
