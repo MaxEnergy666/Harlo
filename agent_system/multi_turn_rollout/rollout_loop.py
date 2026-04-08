@@ -15,6 +15,7 @@
 
 import torch
 import numpy as np
+import os
 from verl import DataProto
 from verl.utils.dataset.rl_dataset import collate_fn
 from verl.utils.model import compute_position_id_with_mask
@@ -26,6 +27,9 @@ from agent_system.environments import EnvironmentManagerBase
 from agent_system.credit_assignment import assign_credit_by_planner_executor_groups
 from typing import List, Dict
 from verl.protocol import pad_dataproto_to_divisor, unpad_dataproto
+
+# Environment variable to control credit assignment
+ENABLE_CREDIT_ASSIGNMENT = os.environ.get('ENABLE_CREDIT_ASSIGNMENT', 'false').lower() == 'true'
 
 class TrajectoryCollector:
     def __init__(self, config, tokenizer: PreTrainedTokenizer, processor=None):
@@ -263,17 +267,24 @@ class TrajectoryCollector:
         credit_details_list = []  # Store credit details for logging
         for bs in range(batch_size):
             trajectory = total_batch_list[bs]
-            # Compute credit assignment based on planner-executor groups
-            credit_bonuses, credit_details = assign_credit_by_planner_executor_groups(trajectory)
-            credit_details_list.append(credit_details)
+            
+            # Compute credit assignment only if enabled
+            if ENABLE_CREDIT_ASSIGNMENT:
+                credit_bonuses, credit_details = assign_credit_by_planner_executor_groups(trajectory)
+                credit_details_list.append(credit_details)
+            else:
+                # No credit assignment, use zero bonuses
+                credit_bonuses = [0] * len(trajectory)
+                credit_details_list.append([])
             
             for step_idx, data in enumerate(trajectory):
                 assert traj_uid[bs] == data['traj_uid'], "data is not from the same trajectory"
                 if data['active_masks']:
-                    # Apply credit bonus to episode rewards
-                    credit_bonus = credit_bonuses[step_idx]
+                    # Apply credit bonus to episode rewards (if enabled)
+                    credit_bonus = credit_bonuses[step_idx] if ENABLE_CREDIT_ASSIGNMENT else 0
                     data['episode_rewards'] = episode_rewards[bs] + credit_bonus
-                    data['credit_bonus'] = credit_bonus  # Store for debugging
+                    if ENABLE_CREDIT_ASSIGNMENT:
+                        data['credit_bonus'] = credit_bonus  # Store for debugging
                     # episode_lengths
                     data['episode_lengths'] = episode_lengths[bs]
                     # tool_callings
@@ -379,12 +390,11 @@ class TrajectoryCollector:
             
             text_actions = self.tokenizer.batch_decode(batch.batch['responses'], skip_special_tokens=True)
             
-            # Store text_actions for credit assignment
-            batch.non_tensor_batch['text_actions'] = np.array(text_actions, dtype=object)
-            
-            # Store input text (observation) for credit assignment
-            input_texts = obs.get('text', [''] * batch_size)
-            batch.non_tensor_batch['input_texts'] = np.array(input_texts, dtype=object)
+            # Store text_actions and input_texts for credit assignment (only if enabled)
+            if ENABLE_CREDIT_ASSIGNMENT:
+                batch.non_tensor_batch['text_actions'] = np.array(text_actions, dtype=object)
+                input_texts = obs.get('text', [''] * batch_size)
+                batch.non_tensor_batch['input_texts'] = np.array(input_texts, dtype=object)
             
             # Check if environment supports dual-agent system
             if hasattr(envs, 'get_current_agent_type'):
@@ -595,14 +605,15 @@ class TrajectoryCollector:
             tool_callings=totoal_tool_callings,
         )
         
-        # Log credit assignment details
-        if hasattr(envs, 'logger') and hasattr(envs, 'batch_id'):
+        # Log credit assignment details (only if enabled)
+        if ENABLE_CREDIT_ASSIGNMENT and hasattr(envs, 'logger') and hasattr(envs, 'batch_id'):
             for bs, credit_details in enumerate(credit_details_list):
-                envs.logger.log_credit_assignment(
-                    batch_id=envs.batch_id,
-                    env_id=bs,
-                    credit_details=credit_details,
-                    episode_reward=float(total_episode_rewards[bs])
-                )
+                if credit_details:  # Only log if there are details
+                    envs.logger.log_credit_assignment(
+                        batch_id=envs.batch_id,
+                        env_id=bs,
+                        credit_details=credit_details,
+                        episode_reward=float(total_episode_rewards[bs])
+                    )
         
         return gen_batch_output

@@ -8,6 +8,8 @@ export OMP_NUM_THREADS=1
 export TQDM_DISABLE=1
 source /etc/network_turbo
 
+export ENABLE_CREDIT_ASSIGNMENT=False
+
 num_cpus_per_env_worker=0.05
 
 train_data_size=8
