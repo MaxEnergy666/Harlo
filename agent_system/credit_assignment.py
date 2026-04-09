@@ -129,10 +129,6 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
             'agent_type': agent_type,
             'input_text': input_texts,
             'output_text': text_actions,
-            'input_length': len(input_texts),
-            'output_length': len(text_actions),
-            'input_preview': input_texts[:80] + '...' if len(input_texts) > 80 else input_texts,
-            'output_preview': text_actions[:80] + '...' if len(text_actions) > 80 else text_actions
         }
         
         # When we see a planner, start a new group
@@ -152,7 +148,7 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
     for g_idx, group in enumerate(groups):
         print(f"[Credit Debug] Group {g_idx}: {len(group)} steps")
         for step_info in group:
-            print(f"  - Step {step_info['step']} ({step_info['agent_type']}): input_len={step_info['input_length']}, output_len={step_info['output_length']}")
+            print(f"  - Step {step_info['step']} ({step_info['agent_type']})")
     
     # Second pass: calculate credits using pMI alignment reward module
     group_credits = {}
@@ -207,10 +203,6 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
             'pmi_after': pmi_after,
             'pmi_before': pmi_before,
             'pmi_diff': pmi_diff,
-            'planner_input_len': len(planner_input_text) if planner_input_text is not None else 0,
-            'planner_output_len': len(planner_output_text) if planner_output_text is not None else 0,
-            'executor_input_len': len(executor_input_text) if executor_input_text is not None else 0,
-            'executor_output_len': len(executor_output_text) if executor_output_text is not None else 0
         }
         
         print(f"[Credit Debug] Group {group_idx} credit: {credit:.6f} (pmi_after={pmi_after:.6f}, pmi_before={pmi_before:.6f}, pmi_diff={pmi_diff:.6f})")
@@ -228,20 +220,9 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
         # Get credit for this group
         group_credit_info = group_credits.get(current_group_idx, {
             'credit': 0, 'pmi_after': 0, 'pmi_before': 0, 'pmi_diff': 0,
-            'planner_input_len': 0, 'planner_output_len': 0,
-            'executor_input_len': 0, 'executor_output_len': 0
         })
         credit = group_credit_info['credit']
         credits.append(credit)
-        
-        # Get lengths for this step
-        input_texts_raw = step_data.get('input_texts', '')
-        input_texts = extract_string(input_texts_raw)
-        input_length = len(input_texts)
-        
-        text_actions_raw = step_data.get('text_actions', '')
-        text_actions = extract_string(text_actions_raw)
-        output_length = len(text_actions)
         
         # Record detailed info for logging
         credit_details.append({
@@ -252,12 +233,6 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
             'pmi_after': group_credit_info['pmi_after'],
             'pmi_before': group_credit_info['pmi_before'],
             'pmi_diff': group_credit_info['pmi_diff'],
-            'input_length': input_length,
-            'output_length': output_length,
-            'planner_input_len': group_credit_info['planner_input_len'],
-            'planner_output_len': group_credit_info['planner_output_len'],
-            'executor_input_len': group_credit_info['executor_input_len'],
-            'executor_output_len': group_credit_info['executor_output_len']
         })
     
     return credits, credit_details
