@@ -8,8 +8,6 @@ export OMP_NUM_THREADS=1
 export TQDM_DISABLE=1
 source /etc/network_turbo
 
-CUDA_VISIBLE_DEVICES=1 bash thought_align/start_pmi_server.sh &
-
 export ENABLE_CREDIT_ASSIGNMENT=True
 
 num_cpus_per_env_worker=0.05
