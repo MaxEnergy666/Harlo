@@ -1,31 +1,32 @@
 """
 Credit assignment module for trajectory reward shaping.
+
+使用 PMI 客户端 API 与 PMI 服务通信，避免在训练进程中加载模型。
 """
 from typing import List, Dict, Tuple
 import numpy as np
 import sys
+import os
 from pathlib import Path
 
 # 添加 thought_align 到路径
 sys.path.insert(0, str(Path(__file__).parent.parent / "thought_align"))
 
-from pmi_calculator import PMICalculator, load_reference_states
+from pmi_client import PMIClient, get_pmi_client
 
 
-# 全局 pMI 计算器实例（延迟初始化）
-_pmi_calculator = None
-_reference_states = None
+# 全局 pMI 客户端实例（延迟初始化）
+_pmi_client = None
 
 
-def get_pmi_calculator():
-    """获取或初始化 pMI 计算器"""
-    global _pmi_calculator, _reference_states
-    if _pmi_calculator is None:
-        print("[Credit] Initializing PMI calculator...")
-        _pmi_calculator = PMICalculator()
-        _reference_states = load_reference_states("/root/EXPERIMENT.TA.Webshop/thought_align/training_states")
-        print("[Credit] PMI calculator initialized!")
-    return _pmi_calculator, _reference_states
+def get_pmi_client_instance():
+    """获取或初始化 pMI 客户端"""
+    global _pmi_client
+    if _pmi_client is None:
+        print("[Credit] Initializing PMI client...")
+        _pmi_client = get_pmi_client()
+        print("[Credit] PMI client initialized!")
+    return _pmi_client
 
 
 def compute_alignment_reward(
@@ -50,23 +51,26 @@ def compute_alignment_reward(
         对齐奖励值（pMI diff * 0.1）
     """
     try:
-        calculator, reference_states = get_pmi_calculator()
+        client = get_pmi_client_instance()
         
-        results = calculator.calculate_pmi(
+        result = client.calculate_pmi(
             planner_input=planner_input,
             planner_output=planner_output,
             executor_input=executor_input,
-            executor_output=executor_output,
-            reference_states=reference_states
+            executor_output=executor_output
         )
         
-        # 使用 pmi_diff 作为奖励
-        pmi_diff = results['pmi_diff']
-        reward = pmi_diff * 0.1
-        
-        print(f"[Credit] pMI diff: {pmi_diff:.6f}, Reward: {reward:.6f}")
-        
-        return reward
+        if result['success']:
+            # 使用 pmi_diff 作为奖励
+            pmi_diff = result['pmi_diff']
+            reward = pmi_diff * 0.1
+            
+            print(f"[Credit] pMI diff: {pmi_diff:.6f}, Reward: {reward:.6f}")
+            
+            return reward
+        else:
+            print(f"[Credit] Failed to compute pMI from server")
+            return 0.0
         
     except Exception as e:
         print(f"[Credit] Error computing alignment reward: {e}")
@@ -143,15 +147,12 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
     if current_group:
         groups.append(current_group)
     
-    # Debug: print groups info
-    print(f"[Credit Debug] Total groups: {len(groups)}")
-    for g_idx, group in enumerate(groups):
-        print(f"[Credit Debug] Group {g_idx}: {len(group)} steps")
-        for step_info in group:
-            print(f"  - Step {step_info['step']} ({step_info['agent_type']})")
     
     # Second pass: calculate credits using pMI alignment reward module
-    group_credits = {}
+    # 收集所有需要计算的数据
+    batch_items = []
+    group_indices = []
+    
     for group_idx, group in enumerate(groups):
         planner_input_text = None
         planner_output_text = None
@@ -166,46 +167,54 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
                 executor_input_text = step_info['input_text']
                 executor_output_text = step_info['output_text']
         
-        # Calculate credit using pMI alignment reward module
         if (planner_input_text is not None and planner_output_text is not None and
             executor_input_text is not None and executor_output_text is not None):
-            credit = compute_alignment_reward(
-                planner_input=planner_input_text,
-                planner_output=planner_output_text,
-                executor_input=executor_input_text,
-                executor_output=executor_output_text
-            )
-            # 同时记录 pMI 值用于日志
-            try:
-                calculator, reference_states = get_pmi_calculator()
-                results = calculator.calculate_pmi(
-                    planner_input=planner_input_text,
-                    planner_output=planner_output_text,
-                    executor_input=executor_input_text,
-                    executor_output=executor_output_text,
-                    reference_states=reference_states
-                )
-                pmi_after = results['pmi_after']
-                pmi_before = results['pmi_before']
-                pmi_diff = results['pmi_diff']
-            except Exception as e:
-                pmi_after = 0.0
-                pmi_before = 0.0
-                pmi_diff = 0.0
-        else:
-            credit = 0.0
-            pmi_after = 0.0
-            pmi_before = 0.0
-            pmi_diff = 0.0
-        
-        group_credits[group_idx] = {
-            'credit': credit,
-            'pmi_after': pmi_after,
-            'pmi_before': pmi_before,
-            'pmi_diff': pmi_diff,
-        }
-        
-        print(f"[Credit Debug] Group {group_idx} credit: {credit:.6f} (pmi_after={pmi_after:.6f}, pmi_before={pmi_before:.6f}, pmi_diff={pmi_diff:.6f})")
+            batch_items.append({
+                'planner_input': planner_input_text,
+                'planner_output': planner_output_text,
+                'executor_input': executor_input_text,
+                'executor_output': executor_output_text
+            })
+            group_indices.append(group_idx)
+    
+    # 批量计算 pMI
+    group_credits = {}
+    if batch_items:
+        try:
+            client = get_pmi_client_instance()
+            results = client.batch_calculate_pmi(batch_items)
+            
+            for idx, group_idx in enumerate(group_indices):
+                result = results[idx]
+                if result.get('success'):
+                    pmi_after = result['pmi_after']
+                    pmi_before = result['pmi_before']
+                    pmi_diff = result['pmi_diff']
+                    credit = pmi_diff * 0.1
+                else:
+                    pmi_after = 0.0
+                    pmi_before = 0.0
+                    pmi_diff = 0.0
+                    credit = 0.0
+                
+                group_credits[group_idx] = {
+                    'credit': credit,
+                    'pmi_after': pmi_after,
+                    'pmi_before': pmi_before,
+                    'pmi_diff': pmi_diff,
+                }
+                
+                print(f"[Credit Debug] Group {group_idx} credit: {credit:.6f} (pmi_after={pmi_after:.6f}, pmi_before={pmi_before:.6f}, pmi_diff={pmi_diff:.6f})")
+        except Exception as e:
+            print(f"[Credit] Error in batch calculation: {e}")
+            # 回退到逐个计算
+            for group_idx in group_indices:
+                group_credits[group_idx] = {
+                    'credit': 0.0,
+                    'pmi_after': 0.0,
+                    'pmi_before': 0.0,
+                    'pmi_diff': 0.0,
+                }
     
     # Third pass: assign credits to each step
     current_group_idx = -1

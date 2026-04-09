@@ -8,7 +8,9 @@ export OMP_NUM_THREADS=1
 export TQDM_DISABLE=1
 source /etc/network_turbo
 
-export ENABLE_CREDIT_ASSIGNMENT=False
+CUDA_VISIBLE_DEVICES=1 bash thought_align/start_pmi_server.sh &
+
+export ENABLE_CREDIT_ASSIGNMENT=True
 
 num_cpus_per_env_worker=0.05
 
@@ -23,7 +25,7 @@ python3 -m examples.data_preprocess.prepare \
     --val_data_size $val_data_size
 
 
-python3 -m verl.trainer.main_ppo \
+CUDA_VISIBLE_DEVICES=0 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo_planner_executor \
     data.train_files=$HOME/data/verl-agent/text/train.parquet \
     data.val_files=$HOME/data/verl-agent/text/test.parquet \
