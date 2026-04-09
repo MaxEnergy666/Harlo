@@ -181,6 +181,20 @@ def compute_data_metrics(batch: DataProto, use_critic: bool = True) -> Dict[str,
             batch.non_tensor_batch["episode_rewards"][unique_idx].max().item(),
         "episode/reward/min": 
             batch.non_tensor_batch["episode_rewards"][unique_idx].min().item(),
+        # original reward (without credit bonus)
+        "episode/original_reward/mean": 
+            batch.non_tensor_batch["original_episode_rewards"][unique_idx].mean().item() if "original_episode_rewards" in batch.non_tensor_batch else batch.non_tensor_batch["episode_rewards"][unique_idx].mean().item(),
+        "episode/original_reward/max": 
+            batch.non_tensor_batch["original_episode_rewards"][unique_idx].max().item() if "original_episode_rewards" in batch.non_tensor_batch else batch.non_tensor_batch["episode_rewards"][unique_idx].max().item(),
+        "episode/original_reward/min": 
+            batch.non_tensor_batch["original_episode_rewards"][unique_idx].min().item() if "original_episode_rewards" in batch.non_tensor_batch else batch.non_tensor_batch["episode_rewards"][unique_idx].min().item(),
+        # credit bonus reward (compute from difference between episode_rewards and original_episode_rewards)
+        "episode/credit_bonus/mean": 
+            (batch.non_tensor_batch["episode_rewards"][unique_idx] - batch.non_tensor_batch["original_episode_rewards"][unique_idx]).mean().item() if "original_episode_rewards" in batch.non_tensor_batch else 0.0,
+        "episode/credit_bonus/max": 
+            (batch.non_tensor_batch["episode_rewards"][unique_idx] - batch.non_tensor_batch["original_episode_rewards"][unique_idx]).max().item() if "original_episode_rewards" in batch.non_tensor_batch else 0.0,
+        "episode/credit_bonus/min": 
+            (batch.non_tensor_batch["episode_rewards"][unique_idx] - batch.non_tensor_batch["original_episode_rewards"][unique_idx]).min().item() if "original_episode_rewards" in batch.non_tensor_batch else 0.0,
         "episode/length/mean": 
             batch.non_tensor_batch["episode_lengths"][unique_idx].mean().item(),
         "episode/length/max":

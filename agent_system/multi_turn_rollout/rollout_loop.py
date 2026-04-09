@@ -282,6 +282,8 @@ class TrajectoryCollector:
                 if data['active_masks']:
                     # Apply credit bonus to episode rewards (if enabled)
                     credit_bonus = credit_bonuses[step_idx] if ENABLE_CREDIT_ASSIGNMENT else 0
+                    # Store original reward separately for wandb logging
+                    data['original_episode_rewards'] = episode_rewards[bs]
                     data['episode_rewards'] = episode_rewards[bs] + credit_bonus
                     if ENABLE_CREDIT_ASSIGNMENT:
                         data['credit_bonus'] = credit_bonus  # Store for debugging
