@@ -37,16 +37,17 @@ def compute_alignment_reward(
 ) -> float:
     """
     对齐奖励模块：计算Planner和Executor之间的对齐奖励。
-    
+
     使用 pMI diff 值作为对齐奖励，pMI diff 值 * 0.1 作为最终奖励。
     pMI diff = pMI(z_p_plan, z_e_after_plan) - pMI(z_p_plan, z_e_before_plan)
-    
+    注意：pmi_before 固定为 0，所以 pMI diff = pMI(z_p_plan, z_e_after_plan)
+
     Args:
         planner_input: Planner的输入文本
         planner_output: Planner的输出文本
         executor_input: Executor的输入文本
         executor_output: Executor的输出文本
-        
+
     Returns:
         对齐奖励值（pMI diff * 0.1）
     """
@@ -61,11 +62,12 @@ def compute_alignment_reward(
         )
         
         if result['success']:
-            # 使用 pmi_diff 作为奖励
-            pmi_diff = result['pmi_diff']
-            reward = pmi_diff * 0.1
-            
-            print(f"[Credit] pMI diff: {pmi_diff:.6f}, Reward: {reward:.6f}")
+            # 使用 pmi_diff 作为奖励，先对 pmi_after 进行 clip，然后 * 0.2
+            pmi_after = result['pmi_after']
+            pmi_after_clipped = np.clip(pmi_after, -2.0, 2.0)
+            reward = pmi_after_clipped * 0.2
+
+            print(f"[Credit] pMI after: {pmi_after:.6f}, clipped: {pmi_after_clipped:.6f}, Reward: {reward:.6f}")
             
             return reward
         else:
@@ -83,6 +85,7 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
     For each planner-executor pair:
     credit = pMI_diff * 0.1
     where pMI_diff = pMI(z_p_plan, z_e_after_plan) - pMI(z_p_plan, z_e_before_plan)
+    Note: pmi_before is fixed to 0, so pMI_diff = pMI(z_p_plan, z_e_after_plan)
     
     Args:
         trajectory: List of step data, containing 'agent_type', 'text_actions', 'input_texts' fields
@@ -189,22 +192,24 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
                 if result.get('success'):
                     pmi_after = result['pmi_after']
                     pmi_before = result['pmi_before']
-                    pmi_diff = result['pmi_diff']
-                    credit = pmi_diff * 0.1
+                    # 对 pmi_after 进行 clip，然后 * 0.2
+                    pmi_after_clipped = np.clip(pmi_after, -2.0, 2.0)
+                    credit = pmi_after_clipped * 0.2
+                    pmi_diff = pmi_after_clipped  # 用于记录
                 else:
                     pmi_after = 0.0
                     pmi_before = 0.0
                     pmi_diff = 0.0
                     credit = 0.0
-                
+
                 group_credits[group_idx] = {
                     'credit': credit,
                     'pmi_after': pmi_after,
                     'pmi_before': pmi_before,
                     'pmi_diff': pmi_diff,
                 }
-                
-                print(f"[Credit Debug] Group {group_idx} credit: {credit:.6f} (pmi_after={pmi_after:.6f}, pmi_before={pmi_before:.6f}, pmi_diff={pmi_diff:.6f})")
+
+                print(f"[Credit Debug] Group {group_idx} credit: {credit:.6f} (pmi_after={pmi_after:.6f}, clipped={pmi_after_clipped:.6f})")
         except Exception as e:
             print(f"[Credit] Error in batch calculation: {e}")
             # 回退到逐个计算

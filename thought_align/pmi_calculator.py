@@ -257,7 +257,7 @@ class PMICalculator:
     ) -> Dict[str, float]:
         """
         计算 pMI 值
-        
+
         Args:
             planner_input: Planner 输入
             planner_output: Planner 输出（plan）
@@ -269,11 +269,11 @@ class PMICalculator:
                     'z_e_before_plan': (N, hidden_size),
                     'z_e_after_plan': (N, hidden_size)
                 }
-        
+
         Returns:
             {
                 'pmi_after': z_p_plan 和 z_e_after_plan 的 pMI,
-                'pmi_before': z_p_plan 和 z_e_before_plan 的 pMI,
+                'pmi_before': 固定为 0,
                 'pmi_diff': pmi_after - pmi_before,
                 'states': {
                     'z_p_plan': planner 状态,
@@ -284,32 +284,25 @@ class PMICalculator:
         """
         # 提取所有状态
         states = self.extract_all_states(planner_input, planner_output, executor_input)
-        
+
         z_p_plan = states['z_p_plan']
-        z_e_before_plan = states['z_e_before_plan']
         z_e_after_plan = states['z_e_after_plan']
-        
-        # 计算 pMI
+
+        # 计算 pMI (z_p_plan, z_e_after_plan)
         if reference_states is not None:
-            # 使用 out-of-sample 方法
             pmi_after = self.calculate_single_pmi(
                 z_p_plan, z_e_after_plan,
                 reference_states['z_p_plan'],
                 reference_states['z_e_after_plan']
             )
-            pmi_before = self.calculate_single_pmi(
-                z_p_plan, z_e_before_plan,
-                reference_states['z_p_plan'],
-                reference_states['z_e_before_plan']
-            )
         else:
-            # 简化计算（需要参考数据才能得到准确的 pMI）
             print("Warning: reference_states not provided, pMI values may not be accurate")
             pmi_after = self.calculate_single_pmi(z_p_plan, z_e_after_plan)
-            pmi_before = self.calculate_single_pmi(z_p_plan, z_e_before_plan)
-        
+
+        # pmi_before 固定为 0，不再计算 z_p_plan 和 z_e_before_plan 的 PMI
+        pmi_before = 0.0
         pmi_diff = pmi_after - pmi_before
-        
+
         return {
             'pmi_after': pmi_after,
             'pmi_before': pmi_before,
