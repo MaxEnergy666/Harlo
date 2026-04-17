@@ -44,14 +44,13 @@ class WebshopWorker:
         info['available_actions'] = self.env.get_available_actions()
         info['task_score'] = reward
 
-        # Use webshop partial matching score as reward (0-1 -> 0-10)
-        # This allows partial credit for partially correct matches
-        if done:
-            info['won'] = (reward == 1.0)
-            reward = reward * 10.0  # Map 0-1 to 0-10
+        # Redefine reward. We only use rule-based reward - win for 10, lose for 0.
+        if done and reward == 1.0:
+            info['won'] = True
+            reward = 10.0
         else:
             info['won'] = False
-            reward = 0  # No reward for intermediate steps
+            reward = 0
 
         return obs, reward, done, info
     
