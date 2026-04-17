@@ -8,10 +8,12 @@ export OMP_NUM_THREADS=1
 export TQDM_DISABLE=1
 source /etc/network_turbo
 
+export ENABLE_CREDIT_ASSIGNMENT=False
+
 num_cpus_per_env_worker=0.05
 
 train_data_size=8
-val_data_size=64
+val_data_size=32
 group_size=8
 
 # We only use data preparation to indicate the modality and the data size.
@@ -59,14 +61,14 @@ python3 -m verl.trainer.main_ppo \
     algorithm.use_kl_in_reward=False \
     env.env_name=Webshop \
     env.seed=0 \
-    env.max_steps=15 \
+    env.max_steps=10 \
     env.rollout.n=$group_size \
     env.resources_per_worker.num_cpus=$num_cpus_per_env_worker \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_webshop' \
-    trainer.experiment_name='grpo_qwen2.5_1.5b' \
-    trainer.n_gpus_per_node=1 \
+    trainer.experiment_name='grpo_qwen2.5_1.5b_react' \
+    trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.save_freq=-1 \
     trainer.test_freq=10 \
