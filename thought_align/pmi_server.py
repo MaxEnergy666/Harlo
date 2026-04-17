@@ -56,12 +56,12 @@ def calculate_pmi():
         "executor_input": "...",
         "executor_output": "..." (可选)
     }
-
+    
     返回:
     {
-        "pmi_after": float,  // pMI(z_p_plan, z_e_after_plan)
-        "pmi_before": 0.0,   // 固定为0，不再计算 z_p_plan 和 z_e_before_plan 的PMI
-        "pmi_diff": float,   // pmi_after - pmi_before = pmi_after
+        "pmi_after": float,
+        "pmi_before": float,
+        "pmi_diff": float,
         "success": true
     }
     """
@@ -121,14 +121,14 @@ def batch_calculate_pmi():
             ...
         ]
     }
-
+    
     返回:
     {
         "results": [
             {
-                "pmi_after": float,  // pMI(z_p_plan, z_e_after_plan)
-                "pmi_before": 0.0,   // 固定为0，不再计算 z_p_plan 和 z_e_before_plan 的PMI
-                "pmi_diff": float,   // pmi_after - pmi_before = pmi_after
+                "pmi_after": float,
+                "pmi_before": float,
+                "pmi_diff": float,
                 "success": true
             },
             ...
