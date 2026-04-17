@@ -21,9 +21,9 @@ def webshop_projection(actions: List[str]):
     A function to process the actions.
     actions: the list of actions to be processed, it is a list of strings.
     Expected format:
-        <think>some reasoning...</think><action>up/down/left/right/still</action>
+        <action>action_content</action>
         or
-        <think>some reasoning...</think><plan>up/down/left/right/still</plan>
+        <plan>action_content</plan>
     """
     
     valids = [0] * len(actions)
@@ -51,7 +51,7 @@ def webshop_projection(actions: List[str]):
         try:
             if start_idx == -1 or end_idx == -1:
                 # If we can't find a valid action/plan block, mark as invalid
-                actions[i] = actions[i][-20:]  # 0 is invalid action for Sokoban
+                actions[i] = actions[i][-20:]
                 continue
 
             # Extract just the content between the tags
@@ -65,12 +65,8 @@ def webshop_projection(actions: List[str]):
             actions[i] = actions[i][-20:]
             action_found = False
 
-        # check <think>...</think>
-        think_start_idx = original_str.find("<think>")
-        think_end_idx = original_str.find("</think>")
-
-        # Mark as valid only if both think tags and action tags were found
-        if think_start_idx != -1 and think_end_idx != -1 and action_found:
+        # Mark as valid only if action tags were found
+        if action_found:
             valids[i] = 1
         else:
             valids[i] = 0
