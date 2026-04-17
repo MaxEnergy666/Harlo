@@ -249,6 +249,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                         break
                 
                 obs = EXECUTOR_TEMPLATE.format(
+                    task_description=self.tasks[i],
                     planner_plan=latest_plan,
                     current_observation=text_obs[i],
                     available_actions=reformatted_available_actions

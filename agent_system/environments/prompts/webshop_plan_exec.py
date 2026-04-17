@@ -23,7 +23,8 @@ EXECUTOR_TEMPLATE = """
 You are the EXECUTOR agent in a WebShop e-commerce environment.
 Your role is to execute the specific action based on the planner's guidance.
 
-Your task is to: {planner_plan}
+Your overall task is to: {task_description}
+The planner's plan for this step is: {planner_plan}
 Your current observation is: {current_observation}.
 Your admissible actions of the current situation are:
 [
