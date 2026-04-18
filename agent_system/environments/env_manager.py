@@ -23,6 +23,7 @@ from agent_system.environments.prompts import *
 from agent_system.environments.base import EnvironmentManagerBase, to_numpy
 from agent_system.environments.webshop_plan_exec_env_manager import WebshopPlanExecEnvironmentManager
 from agent_system.memory import SimpleMemory, SearchMemory
+from agent_system.utils.plan_exec_logger import PlanExecLogger
 from omegaconf import OmegaConf
 
 def parse_gamefile(infos):
@@ -386,6 +387,9 @@ class GymCardEnvironmentManager(EnvironmentManagerBase):
 class WebshopEnvironmentManager(EnvironmentManagerBase):
     def __init__(self, envs, projection_f, config):
         self.memory = SimpleMemory()
+        single_agent_logs_dir = "logs"
+        self.logger = PlanExecLogger(logs_dir=single_agent_logs_dir)
+        self.batch_id = None
         super().__init__(envs, projection_f, config)
     
     def reset(self, kwargs) -> Dict[str, Any]:
@@ -393,15 +397,33 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
         self.tasks = self.extract_task(obs)
         obs = self.format_obs(obs)
         # infos = [None] * self.envs.num_envs
-        observations = {'text': self.build_text_obs(obs, infos, init=True), 
+        formatted_text_obs = self.build_text_obs(obs, infos, init=True)
+        observations = {'text': formatted_text_obs, 
                         'image': None, 
                         'anchor': obs.copy()
                         }
+        self._current_formatted_text_obs = formatted_text_obs
         self.pre_text_obs = obs
         self.memory.reset(batch_size = len(infos))
         return observations, infos
 
     def step(self, text_actions: List[str]):
+        if self.batch_id is not None:
+            for i, action in enumerate(text_actions):
+                step_info = {'step': len(self.memory[i])}
+                if hasattr(self, '_current_formatted_text_obs') and i < len(self._current_formatted_text_obs):
+                    input_text = self._current_formatted_text_obs[i]
+                else:
+                    input_text = ""
+                self.logger.log_step(
+                    batch_id=self.batch_id,
+                    env_id=i,
+                    agent_type='single_agent',
+                    action=action,
+                    step_info=step_info,
+                    input_text=input_text,
+                )
+
         actions, valids = self.projection_f(text_actions)
         next_obs, rewards, dones, infos = self.envs.step(actions)
 
@@ -410,11 +432,13 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
         self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
         self.pre_text_obs = next_obs
 
+        formatted_text_obs = self.build_text_obs(next_obs, infos)
         next_observations = {
-            'text': self.build_text_obs(next_obs, infos),
+            'text': formatted_text_obs,
             'image': None,
             'anchor': next_obs.copy()
         }
+        self._current_formatted_text_obs = formatted_text_obs
         # add action_valid to infos
         for i, info in enumerate(infos):
             info['is_action_valid'] = to_numpy(valids[i])
