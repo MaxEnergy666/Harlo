@@ -52,10 +52,10 @@ LAM = 1.0
 BATCH_SIZE = 512
 
 # 学习率
-LR = 0.0001
+LR = 0.0002
 
 # 最大训练轮数
-EPOCHS = 300
+EPOCHS = 500
 
 # 早停耐心值
 PATIENCE = 100
