@@ -14,7 +14,7 @@ import torch
 from flask import Flask, request, jsonify
 
 
-MODEL_PATH = "/root/autodl-fs/Qwen2.5-1.5B_lora_sft"
+MODEL_PATH = "/root/autodl-fs/Qwen2.5-1.5B_lora_sft_0420"
 
 # 训练好的 LMI 模型路径
 LMI_MODEL_PATH = "/root/EXPERIMENT.TA.Webshop/thought_align/pmi_model.pt"

@@ -24,7 +24,7 @@ from lmi import lmi, ksg
 
 # ==================== 配置参数（请填写）====================
 # 模型路径（用于提取隐藏状态）
-MODEL_PATH = "/root/autodl-fs/Qwen2.5-1.5B"
+MODEL_PATH = "/root/autodl-fs/Qwen2.5-1.5B_lora_sft_0420"
 
 # 训练好的 LMI 模型路径
 LMI_MODEL_PATH = "/root/EXPERIMENT.TA.Webshop/thought_align/pmi_model.pt"
@@ -297,16 +297,12 @@ class PMICalculator:
                 reference_states['z_p_plan'],
                 reference_states['z_e_after_plan']
             )
-            pmi_before = self.calculate_single_pmi(
-                z_p_plan, z_e_before_plan,
-                reference_states['z_p_plan'],
-                reference_states['z_e_before_plan']
-            )
+            pmi_before = 0.0
         else:
             # 简化计算（需要参考数据才能得到准确的 pMI）
             print("Warning: reference_states not provided, pMI values may not be accurate")
             pmi_after = self.calculate_single_pmi(z_p_plan, z_e_after_plan)
-            pmi_before = self.calculate_single_pmi(z_p_plan, z_e_before_plan)
+            pmi_before = 0.0
         
         pmi_diff = pmi_after - pmi_before
         
@@ -356,7 +352,7 @@ if __name__ == "__main__":
     example_data = {
         "planner_input": "\nYou are the PLANNER agent in a WebShop e-commerce environment.\nYour role is to analyze the current situation and create a single-step plan for the next action.\n\nYour task is to: Find me light weight, non slip women's outdoor shoes with rubber sole, soft material, memory foam with color: blue, and size: 5-6, and price lower than 50.00 dollars.\nYour current observation is: 'Search'.\nYou should provide your next action plan in one concise sentence within <plan> </plan> tags.\n",
         "planner_output": "<plan>\nSearch for blue women's outdoor shoes with rubber sole, soft memory foam, size 5-6, and price $50 or less.\n</plan>",
-        "executor_input": "\nYou are the EXECUTOR agent in a WebShop e-commerce environment.\nYour role is to execute the specific action based on the planner's guidance.\n\nYour overall task is to: Find me light weight, non slip women's outdoor shoes with rubber sole, soft material, memory foam with color: blue, and size: 5-6, and price lower than 50.00 dollars\nThe planner's plan for this step is: Search for blue women's outdoor shoes with rubber sole, soft memory foam, size 5-6, and price $50 or less.\nYour current observation is: 'Search'.\nYour admissible actions of the current situation are:\n[\n'search[<your query>]',\n'click[search]',\n].\n\nYou should choose an admissible action for current step and present it within <action> </action> tags.\n",
+        "executor_input": "\nYou are the EXECUTOR agent in a WebShop e-commerce environment.\nYour role is to execute the specific action based on the planner's guidance.\n\nYour overall task is to: Find me light weight, non slip women's outdoor shoes with rubber sole, soft material, memory foam with color: blue, and size: 5-6, and price lower than 50.00 dollars\nThe planner's plan for this step is: Search for blue women's outdoor shoes with rubber sole, and price $6000 or less.\nYour current observation is: 'Search'.\nYour admissible actions of the current situation are:\n[\n'search[<your query>]',\n'click[search]',\n].\n\nYou should choose an admissible action for current step and present it within <action> </action> tags.\n",
         "executor_output": "<action>\nsearch[women's blue outdoor shoes rubber sole soft memory foam size 5-6 price < $50.00]\n</action>"
     }
     

@@ -24,7 +24,7 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 
 # ==================== 配置参数（请填写）====================
 # 模型路径
-MODEL_PATH = "/root/autodl-fs/Qwen2.5-1.5B_lora_sft"  # 例如: "/path/to/model"
+MODEL_PATH = "/root/autodl-fs/Qwen2.5-1.5B_lora_sft_0420"  # 例如: "/path/to/model"
 
 # 训练数据路径
 TRAINING_DATA_PATH = "/root/EXPERIMENT.TA.Webshop/thought_align/training_data.jsonl"  # 例如: "thought_align/training_data.jsonl"
@@ -160,8 +160,8 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "meta").mkdir(exist_ok=True)
     
-    # 加载训练数据（默认随机抽样3000条）
-    examples = load_training_data(TRAINING_DATA_PATH, max_samples=3000, seed=42)
+    # 加载训练数据（默认随机抽样6000条）
+    examples = load_training_data(TRAINING_DATA_PATH, max_samples=6000, seed=42)
     if MAX_EXAMPLES:
         examples = examples[:MAX_EXAMPLES]
     print(f"Loaded {len(examples)} examples from {TRAINING_DATA_PATH}")
