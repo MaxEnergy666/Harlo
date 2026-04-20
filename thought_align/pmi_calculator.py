@@ -230,11 +230,14 @@ You should choose an admissible action for current step and present it within <a
         reference_states: Dict[str, np.ndarray] = None
     ) -> Dict[str, float]:
         """
-        计算信息增量（兼容原有接口）
+        计算信息增量（简化版本）
+        
+        pmi_after: 使用原始 executor_input 计算 action 的对数概率
+        pmi_before: 使用移除 planner plan 后的 executor_input 计算 action 的对数概率
         
         Args:
-            planner_input: Planner 输入（用于提取task）
-            planner_output: Planner 输出（plan，即subtask）
+            planner_input: Planner 输入（保留参数，兼容旧接口）
+            planner_output: Planner 输出（保留参数，兼容旧接口）
             executor_input: Executor 输入（包含task和subtask信息）
             executor_output: Executor 输出（期望的动作）
             reference_states: 此参数已废弃，保留是为了兼容旧接口
@@ -248,40 +251,67 @@ You should choose an admissible action for current step and present it within <a
                 'info_gain': 信息增量（与pmi_diff相同）
             }
         """
-        # 从planner_input中提取task
-        task_marker = "Your task is to:"
-        if task_marker in planner_input:
-            task = planner_input.split(task_marker)[1].split("\n")[0].strip()
-        else:
-            # 如果无法提取，使用executor_input中的task部分
-            task_marker2 = "Your overall task is to:"
-            if task_marker2 in executor_input:
-                task = executor_input.split(task_marker2)[1].split("The planner")[0].strip()
-            else:
-                task = "Unknown task"
+        # pmi_after: 使用原始 executor_input
+        executor_input_with = executor_input
         
-        # 从planner_output中提取subtask（去掉<plan>标签）
-        subtask = planner_output.replace("<plan>", "").replace("</plan>", "").strip()
+        # pmi_before: 移除 "The planner's plan for this step is:" 到 "Your current observation is:" 之间的内容
+        executor_input_without = self._remove_planner_plan_from_executor_input(executor_input)
         
-        # 计算信息增量
-        results = self.calculate_info_gain(
-            task=task,
-            subtask=subtask,
-            executor_output=executor_output or "",
+        # 计算两种条件下的对数概率
+        log_prob_with, num_tokens_with = self.calculate_log_prob(
+            executor_input_with, executor_output or ""
+        )
+        log_prob_without, num_tokens_without = self.calculate_log_prob(
+            executor_input_without, executor_output or ""
         )
         
-        # 返回兼容旧接口的结果格式
+        # 计算信息增量
+        info_gain = log_prob_with - log_prob_without
+        probability_ratio = np.exp(info_gain)
+        
         return {
-            'pmi_after': results['log_prob_with_subtask'],
-            'pmi_before': results['log_prob_without_subtask'],
-            'pmi_diff': results['info_gain'],
-            'probability_ratio': results['probability_ratio'],
-            'info_gain': results['info_gain'],
-            'log_prob_with_subtask': results['log_prob_with_subtask'],
-            'log_prob_without_subtask': results['log_prob_without_subtask'],
-            'num_tokens_with': results['num_tokens_with'],
-            'num_tokens_without': results['num_tokens_without']
+            'pmi_after': log_prob_with,
+            'pmi_before': log_prob_without,
+            'pmi_diff': info_gain,
+            'probability_ratio': probability_ratio,
+            'info_gain': info_gain,
+            'log_prob_with_subtask': log_prob_with,
+            'log_prob_without_subtask': log_prob_without,
+            'num_tokens_with': num_tokens_with,
+            'num_tokens_without': num_tokens_without
         }
+    
+    def _remove_planner_plan_from_executor_input(self, executor_input: str) -> str:
+        """
+        从 executor_input 中移除 planner plan 部分
+        
+        移除 "The planner's plan for this step is:" 到 "Your current observation is:" 之间的内容
+        
+        Args:
+            executor_input: 原始 Executor 输入
+        
+        Returns:
+            移除 plan 后的 Executor 输入
+        """
+        start_marker = "The planner's plan for this step is"
+        end_marker = "Your current observation is"
+        
+        if start_marker in executor_input and end_marker in executor_input:
+            # 找到起始和结束位置
+            start_idx = executor_input.find(start_marker)
+            end_idx = executor_input.find(end_marker)
+            
+            if start_idx < end_idx:
+                # 移除 start_marker 到 end_marker 之间的内容（包括 start_marker）
+                # 保留 end_marker 及之后的内容
+                before = executor_input[:start_idx].rstrip()
+                after = executor_input[end_idx:]
+                
+                # 合并，确保有适当的换行
+                return before + "\n" + after
+        
+        # 如果找不到标记，返回原始输入
+        return executor_input
 
 
 
