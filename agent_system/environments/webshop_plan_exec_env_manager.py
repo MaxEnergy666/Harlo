@@ -15,6 +15,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         self.logger = get_plan_exec_logger()  # Initialize logger
         self.batch_id = None  # Track current batch ID
         self.num_envs = None  # Will be set in reset
+        self._just_reset_envs = []  # Track which environments were just reset
         super().__init__(envs, projection_f, config)
     
     def reset(self, kwargs) -> Dict[str, Any]:
@@ -48,6 +49,17 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
         self.pre_text_obs = next_obs
 
+        # add action_valid to infos
+        for i, info in enumerate(infos):
+            info['is_action_valid'] = to_numpy(valids[i])
+
+        rewards = to_numpy(rewards)
+        dones = to_numpy(dones)
+
+        # Track which environments were just reset (for build_text_obs to know)
+        # This must be set BEFORE calling build_text_obs
+        self._just_reset_envs = [i for i, done in enumerate(dones) if done]
+
         formatted_text_obs = self.build_text_obs(next_obs, infos)
         next_observations = {
             'text': formatted_text_obs,
@@ -57,13 +69,18 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         # Store formatted text obs for logging
         self._current_formatted_text_obs = formatted_text_obs
         self._current_infos = infos
-        
-        # add action_valid to infos
-        for i, info in enumerate(infos):
-            info['is_action_valid'] = to_numpy(valids[i])
 
-        rewards = to_numpy(rewards)
-        dones = to_numpy(dones)
+        # Reset plan_exec_memory and memory for environments that have completed (done=True)
+        # This handles the case where WebShop auto-resets after episode completion
+        for i, done in enumerate(dones):
+            if done:
+                self.plan_exec_memory[i] = []
+                # Also reset the SimpleMemory for this environment
+                if hasattr(self.memory, 'reset_env'):
+                    self.memory.reset_env(i)
+                elif hasattr(self.memory, 'reset'):
+                    # If no per-env reset, reset entire memory (less ideal but necessary)
+                    self.memory.reset(batch_size=self.num_envs)
 
         return next_observations, rewards, dones, infos
     
@@ -212,6 +229,10 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         """
         postprocess_text_obs = []
         
+        # Check if any environments were just reset (done=True in previous step)
+        # If so, treat them as init (no history) for this step only
+        just_reset_set = getattr(self, '_just_reset_envs', [])
+        
         if not init and self.config.env.history_length > 0:
             memory_contexts, valid_lens = self.memory.fetch(
                     self.config.env.history_length,
@@ -223,9 +244,12 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             available_actions = self.format_avail_actions(infos[i]['available_actions'])
             reformatted_available_actions = "\n".join(f"'{s}'," for s in available_actions)
 
+            # Check if this environment was just reset - if so, don't show history
+            is_fresh_reset = i in just_reset_set
+
             if self.current_agent_type == "planner":
                 # Use planner template
-                if init or self.config.env.history_length <= 0:
+                if init or self.config.env.history_length <= 0 or is_fresh_reset:
                     obs = PLANNER_NO_HISTORY_TEMPLATE.format(
                         task_description=self.tasks[i],
                         current_observation=text_obs[i]
