@@ -65,9 +65,15 @@ def webshop_projection(actions: List[str]):
             actions[i] = actions[i][-20:]
             action_found = False
 
-        # Mark as valid only if action tags were found
+        # Mark as valid only if action tags were found and no content after closing tag
         if action_found:
-            valids[i] = 1
+            # Check if there's any content after the closing tag
+            content_after_end = original_str[end_idx + len(end_tag):].strip()
+            if content_after_end:
+                # Invalid if there's content after </action> or </plan>
+                valids[i] = 0
+            else:
+                valids[i] = 1
         else:
             valids[i] = 0
 
