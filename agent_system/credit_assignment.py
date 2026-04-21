@@ -63,7 +63,7 @@ def compute_alignment_reward(
         if result['success']:
             # 使用 pmi_diff 作为奖励，通过 sigmoid 函数映射到 (0, 2) 范围
             pmi_diff = result['pmi_diff']
-            reward = np.clip(pmi_diff * 0.1, -1.0, 1.0)
+            reward = np.clip(pmi_diff, -1.0, 1.0)
             
             print(f"[Credit] pMI diff: {pmi_diff:.6f}, Reward: {reward:.6f}")
             
@@ -190,7 +190,7 @@ def assign_credit_by_planner_executor_groups(trajectory: List[Dict]) -> Tuple[Li
                     pmi_after = result['pmi_after']
                     pmi_before = result['pmi_before']
                     pmi_diff = result['pmi_diff']
-                    credit = np.clip(pmi_diff * 0.1, -1.0, 1.0)
+                    credit = np.clip(pmi_diff, -1.0, 1.0)
                 else:
                     pmi_after = 0.0
                     pmi_before = 0.0
