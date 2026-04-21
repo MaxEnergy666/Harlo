@@ -69,63 +69,11 @@ class PMICalculator:
         print("HF Model loaded!")
         return tokenizer, model
     
-    def build_executor_input_with_subtask(
-        self,
-        task: str,
-        subtask: str,
-        observation: str = "Search",
-        admissible_actions: list = None
-    ) -> str:
-        """
-        构建带subtask的Executor输入
-        与 EXECUTOR_TEMPLATE 格式保持一致
-        """
-        if admissible_actions is None:
-            admissible_actions = ["'search[<your query>]'", "'click[search]'"]
-        
-        actions_str = ',\n'.join(admissible_actions)
-        return f"""You are the EXECUTOR agent in a WebShop e-commerce environment.
-Your role is to execute the specific action based on the planner's guidance.
-
-Your overall task is to: {task}
-The planner's plan for this step is: {subtask}
-Your current observation is: {observation}.
-Your admissible actions of the current situation are:
-[
-{actions_str}
-].
-
-You should choose an admissible action for current step and present it within <action> </action> tags."""
-    
-    def build_executor_input_without_subtask(
-        self,
-        task: str,
-        observation: str = "Search",
-        admissible_actions: list = None
-    ) -> str:
-        """
-        构建不带subtask的Executor输入
-        与 EXECUTOR_TEMPLATE 格式保持一致（去掉planner_plan部分）
-        """
-        if admissible_actions is None:
-            admissible_actions = ["'search[<your query>]'", "'click[search]'"]
-        
-        actions_str = ',\n'.join(admissible_actions)
-        return f"""You are the EXECUTOR agent in a WebShop e-commerce environment.
-Your role is to execute the specific action based on the planner's guidance.
-
-Your overall task is to: {task}
-Your current observation is: {observation}.
-Your admissible actions of the current situation are:
-[
-{actions_str}
-].
-
-You should choose an admissible action for current step and present it within <action> </action> tags."""
     
     def calculate_log_prob(self, input_text: str, target_text: str) -> Tuple[float, int]:
         """
         计算在给定输入条件下，生成目标文本的对数概率
+        只计算到 </action> 为止，忽略后续内容
         
         Args:
             input_text: 输入文本（prompt）
@@ -135,6 +83,13 @@ You should choose an admissible action for current step and present it within <a
             total_log_prob: 总对数概率
             num_tokens: token数量
         """
+        # 截取到 </action> 为止的内容
+        action_end_marker = "</action>"
+        action_end_idx = target_text.find(action_end_marker)
+        if action_end_idx != -1:
+            # 保留到 </action> 为止（包括 </action>）
+            target_text = target_text[:action_end_idx + len(action_end_marker)]
+        
         # 编码输入
         input_ids = self.tokenizer(input_text, return_tensors="pt").input_ids.to(self.model.device)
         input_length = input_ids.shape[1]
@@ -158,68 +113,14 @@ You should choose an admissible action for current step and present it within <a
             log_prob = torch.log_softmax(token_logits, dim=-1)[next_token_id]
             log_probs.append(log_prob.item())
         
-        total_log_prob = sum(log_probs)
+        # 计算平均对数概率（而非总和）
+        if len(log_probs) > 0:
+            mean_log_prob = sum(log_probs) / len(log_probs)
+        else:
+            mean_log_prob = 0.0
         
-        return total_log_prob, len(log_probs)
+        return mean_log_prob, len(log_probs)
     
-    def calculate_info_gain(
-        self,
-        task: str,
-        subtask: str,
-        executor_output: str,
-        observation: str = "Search",
-        admissible_actions: list = None
-    ) -> Dict[str, float]:
-        """
-        计算信息增量
-        
-        信息增量 = 有subtask时的对数概率 - 无subtask时的对数概率
-        
-        Args:
-            task: 总体任务描述
-            subtask: Planner生成的子任务
-            executor_output: Executor期望生成的动作输出
-            observation: 当前观察
-            admissible_actions: 可执行动作列表
-        
-        Returns:
-            {
-                'log_prob_with_subtask': 有subtask时的对数概率,
-                'log_prob_without_subtask': 无subtask时的对数概率,
-                'info_gain': 信息增量,
-                'probability_ratio': 概率比 (exp(info_gain))
-            }
-        """
-        # 构建两种Executor输入
-        executor_input_with = self.build_executor_input_with_subtask(
-            task, subtask, observation, admissible_actions
-        )
-        executor_input_without = self.build_executor_input_without_subtask(
-            task, observation, admissible_actions
-        )
-        
-        # 计算有subtask时的对数概率
-        log_prob_with, num_tokens_with = self.calculate_log_prob(
-            executor_input_with, executor_output
-        )
-        
-        # 计算无subtask时的对数概率
-        log_prob_without, num_tokens_without = self.calculate_log_prob(
-            executor_input_without, executor_output
-        )
-        
-        # 计算信息增量
-        info_gain = log_prob_with - log_prob_without
-        probability_ratio = np.exp(info_gain)
-        
-        return {
-            'log_prob_with_subtask': log_prob_with,
-            'log_prob_without_subtask': log_prob_without,
-            'info_gain': info_gain,
-            'probability_ratio': probability_ratio,
-            'num_tokens_with': num_tokens_with,
-            'num_tokens_without': num_tokens_without
-        }
     
     def calculate_pmi(
         self,
