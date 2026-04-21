@@ -268,8 +268,10 @@ class TrajectoryCollector:
         for bs in range(batch_size):
             trajectory = total_batch_list[bs]
             
-            # Compute credit assignment only if enabled
-            if ENABLE_CREDIT_ASSIGNMENT:
+            # Compute credit assignment only if enabled and episode_reward is 10
+            should_apply_credit = ENABLE_CREDIT_ASSIGNMENT and episode_rewards[bs] == 10
+            
+            if should_apply_credit:
                 credit_bonuses, credit_details = assign_credit_by_planner_executor_groups(trajectory)
                 credit_details_list.append(credit_details)
             else:
@@ -280,13 +282,12 @@ class TrajectoryCollector:
             for step_idx, data in enumerate(trajectory):
                 assert traj_uid[bs] == data['traj_uid'], "data is not from the same trajectory"
                 if data['active_masks']:
-                    # Apply credit bonus to episode rewards (if enabled)
-                    credit_bonus = credit_bonuses[step_idx] if ENABLE_CREDIT_ASSIGNMENT else 0
+                    # Apply credit bonus to episode rewards (if enabled and episode_reward is 10)
+                    credit_bonus = credit_bonuses[step_idx] if should_apply_credit else 0
                     # Store original reward separately for wandb logging
                     data['original_episode_rewards'] = episode_rewards[bs]
                     data['episode_rewards'] = episode_rewards[bs] + credit_bonus
-                    if ENABLE_CREDIT_ASSIGNMENT:
-                        data['credit_bonus'] = credit_bonus  # Store for debugging
+                    data['credit_bonus'] = credit_bonus  # Store for debugging (always set, 0 if not applied)
                     # episode_lengths
                     data['episode_lengths'] = episode_lengths[bs]
                     # tool_callings
