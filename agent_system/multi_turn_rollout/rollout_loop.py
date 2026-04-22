@@ -243,6 +243,7 @@ class TrajectoryCollector:
             success: Dict[str, np.ndarray],
             traj_uid: np.ndarray,
             tool_callings: np.ndarray,
+            actor_rollout_wg=None,
             ) -> DataProto:
         """
         Collect and organize trajectory data, handling batch size adjustments to meet parallel training requirements.
@@ -254,6 +255,7 @@ class TrajectoryCollector:
             success (Dict[str, np.ndarray]): Success samples for each environment
             traj_uid (np.ndarray): Trajectory unique identifiers
             tool_callings (np.ndarray): Number of tool callings for each environment
+            actor_rollout_wg: Actor rollout worker group for computing credit assignment
         Returns:
             DataProto: Collected and organized trajectory data
         """
@@ -272,7 +274,12 @@ class TrajectoryCollector:
             should_apply_credit = ENABLE_CREDIT_ASSIGNMENT and episode_rewards[bs] == 10
             
             if should_apply_credit:
-                credit_bonuses, credit_details = assign_credit_by_planner_executor_groups(trajectory)
+                # 使用 actor 模型计算信用分配
+                credit_bonuses, credit_details = assign_credit_by_planner_executor_groups(
+                    trajectory,
+                    actor_rollout_wg=actor_rollout_wg,
+                    tokenizer=self.tokenizer,
+                )
                 credit_details_list.append(credit_details)
             else:
                 # No credit assignment, use zero bonuses
@@ -606,6 +613,7 @@ class TrajectoryCollector:
             success=total_success,
             traj_uid=total_traj_uid,
             tool_callings=totoal_tool_callings,
+            actor_rollout_wg=actor_rollout_wg,
         )
         
         # Log credit assignment details (only if enabled)
