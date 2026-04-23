@@ -433,7 +433,7 @@ def assign_credit_by_planner_executor_groups(
                         pmi_after = result['pmi_after']
                         pmi_before = result['pmi_before']
                         pmi_diff = result['pmi_diff']
-                        credit = np.clip(pmi_diff * 10, -5.0, 5.0)
+                        credit = np.clip(pmi_diff * 10, -2.0, 2.0)
                     else:
                         pmi_after = 0.0
                         pmi_before = 0.0
