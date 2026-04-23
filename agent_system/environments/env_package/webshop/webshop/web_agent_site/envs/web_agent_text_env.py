@@ -18,6 +18,7 @@ from web_agent_site.engine.engine import (
     map_action_to_html,
     parse_action,
     get_product_per_page,
+    PRODUCT_WINDOW,
     ACTION_TO_TEMPLATE,
     END_BUTTON, NEXT_PAGE, PREV_PAGE, BACK_TO_SEARCH,
 )
@@ -58,7 +59,7 @@ class WebAgentTextEnv(gym.Env):
         super(WebAgentTextEnv, self).__init__()
         self.observation_mode = observation_mode
         self.kwargs = kwargs
-
+        # breakpoint()
         self._seed = kwargs.get('seed', 42)
 
         random.seed(self._seed)
@@ -142,7 +143,8 @@ class WebAgentTextEnv(gym.Env):
           - click[value]
         If action not valid, perform nothing.
         """
-        info = {}
+        # Keep pre-action state raw so deltas can observe fields before page-based cleanup.
+        prev_state_json = self.get_state_json(clean=False)
         self.get_available_actions()
 
         # Determine action type (click, search) and argument
@@ -162,6 +164,13 @@ class WebAgentTextEnv(gym.Env):
 
         # Update observation, state with the new action
         ob = self.observation
+        # Cleanup is applied only on post-action state.
+        next_state_json = self.get_state_json(clean=True)
+        info = {
+            "prev_state_json": prev_state_json,
+            "state_json": next_state_json,
+            "state_delta": self.get_state_delta(prev_state_json, next_state_json, action),
+        }
         text_list = [ob]
         self.prev_actions.append(action)
         for i in range(1, 1 + max(self.num_prev_obs, self.num_prev_actions)):
@@ -315,6 +324,202 @@ class WebAgentTextEnv(gym.Env):
 
     def close(self):
         pass
+
+    def _build_empty_state(self):
+        return {
+            "page_type": "search",
+            "query": None,
+            "page_number": None,
+            "selected_item": None,
+            "option_color": None,
+            "option_size": None,
+            "option_material": None,
+            "option_style": None,
+            "option_extra_1_name": None,
+            "option_extra_1_value": None,
+            "option_extra_2_name": None,
+            "option_extra_2_value": None,
+            "item": None,
+        }
+
+    def _normalize_page_type(self):
+        current_url = self.browser.current_url or ""
+        if "/done/" in current_url:
+            return "done"
+        if "/search_results/" in current_url:
+            return "results"
+        if "/item_sub_page/" in current_url:
+            parts = current_url.strip("/").split("/")
+            if len(parts) >= 2:
+                subpage = parts[-2].lower()
+                if subpage in {"description", "features", "reviews"}:
+                    return subpage
+            return "item"
+        if "/item_page/" in current_url:
+            return "item"
+        return "search"
+
+    def _get_results_items(self, session):
+        keywords = session.get("keywords")
+        page = session.get("page")
+        if not keywords or page is None:
+            return None
+        top_n_products = get_top_n_product_from_keywords(
+            keywords,
+            self.server.search_engine,
+            self.server.all_products,
+            self.server.product_item_dict,
+        )
+        products = get_product_per_page(top_n_products, page)
+        results = []
+        for product in products:
+            asin = product.get("asin")
+            summary = self._build_item_summary(asin)
+            if summary is not None:
+                results.append(summary)
+        return results
+
+    def _build_item_summary(self, asin):
+        if not asin:
+            return None
+        product_info = self.server.product_item_dict.get(asin)
+        if product_info is None:
+            return None
+        return {
+            "asin": asin,
+            "title": product_info.get("Title"),
+            "price": self.server.product_prices.get(asin),
+        }
+
+    def _clean_state_by_page_type(self, state: dict) -> dict:
+        """
+        根据page_type清空不该存在的字段，确保状态一致性。
+        
+        规则：
+        - search: 只保留page_type, query
+        - results: 保留page_type, query, page_number
+        - item/description/features/reviews/done: 保留所有字段，清空page_number和query
+        """
+        import copy
+        cleaned = copy.deepcopy(state)
+        page_type = cleaned.get("page_type", "search")
+        
+        # 定义需要清空的字段集合
+        item_related_fields = [
+            "selected_item", "option_color", "option_size", 
+            "option_material", "option_style",
+            "option_extra_1_name", "option_extra_1_value",
+            "option_extra_2_name", "option_extra_2_value",
+            "item"
+        ]
+        
+        if page_type == "search":
+            # search页：清空所有与商品相关的字段
+            for field in item_related_fields + ["page_number"]:
+                cleaned[field] = None
+                
+        elif page_type == "results":
+            # results页：清空选项相关字段
+            option_fields = [
+                "option_color", "option_size", "option_material", "option_style",
+                "option_extra_1_name", "option_extra_1_value",
+                "option_extra_2_name", "option_extra_2_value"
+            ]
+            for field in option_fields:
+                cleaned[field] = None
+        
+        # item/description/features/reviews/done 页清空page_number
+        elif page_type in {"item", "description", "features", "reviews", "done"}:
+            cleaned["page_number"] = None
+        
+        return cleaned
+    def get_state_json(self, clean=True):
+        state = self._build_empty_state()
+        session = self.server.user_sessions.get(self.session, {})
+        page_type = self._normalize_page_type()
+        state["page_type"] = page_type
+
+        keywords = session.get("keywords")
+        if keywords:
+            state["query"] = " ".join(keywords)
+
+        if page_type == "results":
+            state["page_number"] = session.get("page")
+        selected_item = session.get("asin")
+        state["selected_item"] = selected_item
+
+        options = session.get("options", {})
+        fixed_map = {
+            "color": "option_color",
+            "size": "option_size",
+            "material": "option_material",
+            "style": "option_style",
+        }
+        extra_items = []
+        for key, value in options.items():
+            norm_key = str(key).lower().strip()
+            if norm_key in fixed_map:
+                state[fixed_map[norm_key]] = value
+            else:
+                extra_items.append((norm_key, value))
+        extra_items.sort(key=lambda x: x[0])
+        if len(extra_items) > 0:
+            state["option_extra_1_name"] = extra_items[0][0]
+            state["option_extra_1_value"] = extra_items[0][1]
+        if len(extra_items) > 1:
+            state["option_extra_2_name"] = extra_items[1][0]
+            state["option_extra_2_value"] = extra_items[1][1]
+
+        if page_type == "results":
+            state["item"] = self._get_results_items(session)
+        elif page_type in {"item", "description", "features", "reviews", "done"}:
+            state["item"] = self._build_item_summary(selected_item)
+        
+        # 根据page_type清空不该存在的字段，确保状态一致性
+        if clean:
+            state = self._clean_state_by_page_type(state)
+        
+        return state
+
+    def get_state_delta(self, prev_state, next_state, raw_action):
+        if not isinstance(prev_state, dict) or not isinstance(next_state, dict):
+            return {}
+        action_name, action_arg = parse_action(raw_action)
+        action_arg = (action_arg or "").strip().lower()
+
+        if action_name == "search":
+            if prev_state.get("query") != next_state.get("query"):
+                return {"query": next_state.get("query")}
+            return {}
+
+        if action_name == "click":
+            if action_arg in {"description", "features", "reviews", "buy now", "back to search", "< prev"}:
+                if prev_state.get("page_type") != next_state.get("page_type"):
+                    return {"page_type": next_state.get("page_type")}
+
+            if action_arg == "next >" or action_arg == "< prev":
+                if prev_state.get("page_number") != next_state.get("page_number") and next_state.get("page_number") is not None:
+                    return {"page_number": next_state.get("page_number")}
+
+            if prev_state.get("selected_item") != next_state.get("selected_item"):
+                return {"selected_item": next_state.get("selected_item")}
+
+            option_fields = [
+                "option_color",
+                "option_size",
+                "option_material",
+                "option_style",
+                "option_extra_1_value",
+                "option_extra_2_value",
+            ]
+            for key in option_fields:
+                if prev_state.get(key) != next_state.get(key):
+                    return {key: next_state.get(key)}
+
+            if prev_state.get("page_type") != next_state.get("page_type"):
+                return {"page_type": next_state.get("page_type")}
+
+        return {}
     
 
 def tag_visible(element):
@@ -405,7 +610,9 @@ class SimServer:
         keywords = kwargs['keywords']  # TODO: why is this using kwargs? why not session?
         assert isinstance(keywords, list)
         page = 1 if 'page' not in kwargs else kwargs['page']
-        session["page"] = page
+        page = int(page)
+        if page < 1:
+            page = 1
         session["keywords"] = keywords
         session["actions"]["search"] += 1
         session["asin"] = None
@@ -420,6 +627,12 @@ class SimServer:
             self.product_item_dict,
         )
         self.search_time += time.time() - old_time
+
+        total_results = len(top_n_products)
+        total_pages = max(1, (total_results + PRODUCT_WINDOW - 1) // PRODUCT_WINDOW)
+        if page > total_pages:
+            page = total_pages
+        session["page"] = page
         
         # Get product list from search result asins and get list of corresponding URLs
         products = get_product_per_page(top_n_products, page)
@@ -438,7 +651,8 @@ class SimServer:
             products=products,
             keywords=session["keywords"],
             page=page,
-            total=len(top_n_products),
+            total=total_results,
+            total_pages=total_pages,
             instruction_text=session["goal"]["instruction_text"],
         )
         self.render_time += time.time() - old_time
@@ -602,21 +816,30 @@ class SimServer:
                     html, url, status = self.receive(session_id, current_url)
                 elif (clickable_name == NEXT_PAGE.lower() and 
                       self.get_page_name(current_url) == 'search_results'):
-                    # If "next page" clicked from search results, re-render with `page` enumerated
+                    # If "next page" clicked from search results, only paginate if next page exists.
+                    top_n_products = get_top_n_product_from_keywords(
+                        session["keywords"],
+                        self.search_engine,
+                        self.all_products,
+                        self.product_item_dict,
+                    )
+                    total_pages = max(1, (len(top_n_products) + PRODUCT_WINDOW - 1) // PRODUCT_WINDOW)
+                    next_page = session["page"] + 1 if session["page"] < total_pages else session["page"]
                     html, url, status = self.receive(
                         session_id,
                         current_url,
                         keywords=session["keywords"],
-                        page=session["page"] + 1,
+                        page=next_page,
                     )
                 elif (clickable_name == PREV_PAGE.lower() and 
                       self.get_page_name(current_url) == 'search_results'):
-                    # If "prev page" clicked from search results, re-render with `page` denumerated
+                    # If "prev page" clicked from search results, only paginate if previous page exists.
+                    prev_page = session["page"] - 1 if session["page"] > 1 else session["page"]
                     html, url, status = self.receive(
                         session_id,
                         current_url,
                         keywords=session["keywords"],
-                        page=session["page"] - 1,
+                        page=prev_page,
                     )
                 elif (clickable_name == PREV_PAGE.lower() and 
                       self.get_page_name(current_url) == 'item_sub_page'):
