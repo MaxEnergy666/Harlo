@@ -16,7 +16,7 @@ Goal:
 Predict exactly ONE changed state field for the next best step.
 
 Rules:
-1. Output exactly one top-level JSON field.
+1. Output exactly one top-level JSON field within <plan> </plan> tags.
 2. The key must be a real state field, not an action name.
 3. Do NOT output an action.
 4. Valid state fields are:
@@ -47,8 +47,7 @@ Rules:
 11. Never output unsupported facts.
 
 Output format:
-<think>brief reason</think>
-<answer>{{"state_field": value}}</answer>
+<plan>{{"state_field": value}}</plan>
 """
 
 
@@ -68,7 +67,7 @@ Goal:
 Predict exactly ONE changed state field for the next best step.
 
 Rules:
-1. Output exactly one top-level JSON field.
+1. Output exactly one top-level JSON field within <plan> </plan> tags.
 2. The key must be a real state field, not an action name.
 3. Do NOT output an action.
 4. Use current_state as the primary source of truth. Use history only as supporting context.
@@ -98,8 +97,7 @@ Rules:
 11. Never output unsupported facts from titles or history.
 
 Output format:
-<think>brief reason</think>
-<answer>{{"state_field": value}}</answer>
+<plan>{{"state_field": value}}</plan>
 """
 
 
@@ -133,8 +131,6 @@ Rules:
    - page_type=search -> choose click[back to search] or the legal back action
    - an option field -> choose the click action whose label matches the new option value
 4. Return exactly one action from the available actions list.
-5. Return nothing except the action text.
-
-Action:
+5. Return nothing except the action text and present it within <action> </action> tags.
 """
 
