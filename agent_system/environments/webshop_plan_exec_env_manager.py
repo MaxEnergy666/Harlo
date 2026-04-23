@@ -176,7 +176,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
 
     @staticmethod
     def extract_plan_from_planner_output(planner_output: str) -> str:
-        plan_pattern = r'<plan>(.*?)</plan>'
+        plan_pattern = r'<subgoal>(.*?)</subgoal>'
         match = re.search(plan_pattern, planner_output, re.DOTALL)
         
         if match:
