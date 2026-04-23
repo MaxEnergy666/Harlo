@@ -42,10 +42,6 @@ class WebshopWorker:
         obs, reward, done, info = self.env.step(action)
         info = dict(info or {})  # make a *copy* so we can mutate safely
         info['available_actions'] = self.env.get_available_actions()
-        if 'state_json' not in info:
-            info['state_json'] = self.env.get_state_json()
-        if 'state_delta' not in info:
-            info['state_delta'] = {}
         info['task_score'] = reward
 
         # Redefine reward. We only use rule-based reward - win for 10, lose for 0.
@@ -63,8 +59,6 @@ class WebshopWorker:
         obs, info = self.env.reset(session=idx)
         info = dict(info or {})
         info['available_actions'] = self.env.get_available_actions()
-        info['state_json'] = self.env.get_state_json()
-        info['state_delta'] = {}
         info['won'] = False
         return obs, info
     

@@ -1,6 +1,4 @@
 import re
-import json
-import numpy as np
 from typing import List, Tuple, Dict, Union, Any
 from agent_system.environments.prompts import *
 from agent_system.environments.base import EnvironmentManagerBase, to_numpy
@@ -24,23 +22,21 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         obs, infos = self.envs.reset()
         self.tasks = self.extract_task(obs)
         self.num_envs = len(infos)
-        # Get structured state_obs like reference environment
-        state_obs = [info.get('state_json', {}) for info in infos]
-        anchor_obs = [json.dumps(s, ensure_ascii=False) for s in state_obs]
+        obs = self.format_obs(obs)
         # IMPORTANT: Reset agent type to planner BEFORE building observations
         self.current_agent_type = "planner"  # Start with planner
         # Reset plan-exec memory for dual-agent system - now a list of lists, one per environment
         self.plan_exec_memory = [[] for _ in range(self.num_envs)]
         # Build initial observations with planner template (init=True)
-        formatted_text_obs = self.build_text_obs(state_obs, infos, init=True)
-        observations = {'text': formatted_text_obs,
-                        'image': None,
-                        'anchor': np.array(anchor_obs, dtype=object)
+        formatted_text_obs = self.build_text_obs(obs, infos, init=True)
+        observations = {'text': formatted_text_obs, 
+                        'image': None, 
+                        'anchor': obs.copy()
                         }
         # Store formatted text obs for logging in the first step
         self._current_formatted_text_obs = formatted_text_obs
         self._current_infos = infos
-        self.pre_text_obs = state_obs
+        self.pre_text_obs = obs
         self.memory.reset(batch_size = len(infos))
         return observations, infos
 
@@ -48,12 +44,10 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         actions, valids = self.projection_f(text_actions)
         next_obs, rewards, dones, infos = self.envs.step(actions)
 
-        # Get structured state_obs like reference environment
-        state_obs = [info.get('state_json', {}) for info in infos]
-        anchor_obs = [json.dumps(s, ensure_ascii=False) for s in state_obs]
+        next_obs = self.format_obs(next_obs)
 
         self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
-        self.pre_text_obs = state_obs
+        self.pre_text_obs = next_obs
 
         # add action_valid to infos
         for i, info in enumerate(infos):
@@ -66,11 +60,11 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         # This must be set BEFORE calling build_text_obs
         self._just_reset_envs = [i for i, done in enumerate(dones) if done]
 
-        formatted_text_obs = self.build_text_obs(state_obs, infos)
+        formatted_text_obs = self.build_text_obs(next_obs, infos)
         next_observations = {
             'text': formatted_text_obs,
             'image': None,
-            'anchor': np.array(anchor_obs, dtype=object)
+            'anchor': next_obs.copy()
         }
         # Store formatted text obs for logging
         self._current_formatted_text_obs = formatted_text_obs
@@ -228,7 +222,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
 
         return actions
             
-    def build_text_obs(self, state_obs: List[Dict], infos: List[List[str]], init: bool = False) -> List[str]:
+    def build_text_obs(self, text_obs: List[str], infos: List[List[str]], init: bool = False) -> List[str]:
         """
         This function builds the text observation for the agent based on current agent type.
         For dual-agent system: uses PLANNER or EXECUTOR templates based on self.current_agent_type
@@ -244,14 +238,11 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                     self.config.env.history_length,
                     obs_key="text_obs",
                     action_key="action")
-
-        for i in range(len(state_obs)):
-
+        
+        for i in range(len(text_obs)):
+            
             available_actions = self.format_avail_actions(infos[i]['available_actions'])
             reformatted_available_actions = "\n".join(f"'{s}'," for s in available_actions)
-
-            # Convert structured state to JSON string for prompt
-            current_state = json.dumps(state_obs[i], ensure_ascii=False, indent=2)
 
             # Check if this environment was just reset - if so, don't show history
             is_fresh_reset = i in just_reset_set
@@ -261,8 +252,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                 if init or self.config.env.history_length <= 0 or is_fresh_reset:
                     obs = PLANNER_NO_HISTORY_TEMPLATE.format(
                         task_description=self.tasks[i],
-                        current_state=current_state,
-                        available_actions=reformatted_available_actions
+                        current_observation=text_obs[i]
                     )
                 else:
                     obs = PLANNER_TEMPLATE.format(
@@ -271,12 +261,10 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                         history_length=valid_lens[i],
                         environment_interaction_history=memory_contexts[i],
                         current_step=len(self.memory[i]) + 1,
-                        current_state=current_state,
-                        available_actions=reformatted_available_actions
+                        current_observation=text_obs[i]
                     )
             elif self.current_agent_type == "executor":
                 # Use executor template - need to find the latest planner plan for this specific environment
-                # The planner's output (state delta) is used as state_delta for the executor
                 latest_plan = ""
                 # Search in this environment's memory (plan_exec_memory[i])
                 for memory_item in reversed(self.plan_exec_memory[i]):
@@ -285,8 +273,9 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                         break
                 
                 obs = EXECUTOR_TEMPLATE.format(
-                    current_state=current_state,
-                    state_delta=latest_plan,
+                    task_description=self.tasks[i],
+                    planner_plan=latest_plan,
+                    current_observation=text_obs[i],
                     available_actions=reformatted_available_actions
                 )
             else:
