@@ -29,9 +29,9 @@ def remove_planner_plan_from_executor_input(executor_input: str) -> str:
     """
     从 executor_input 中移除 planner plan 部分
     
-    移除 "The planner's plan for this step is:" 到 "Your current observation is:" 之间的内容
+    移除 "The planner's expected next state" 到 "Your current observation is:" 之间的内容
     """
-    start_marker = "The planner's plan for this step is"
+    start_marker = "The planner's expected next state"
     end_marker = "Your current observation is"
     
     if start_marker in executor_input and end_marker in executor_input:
