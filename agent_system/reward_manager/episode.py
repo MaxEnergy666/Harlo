@@ -37,6 +37,10 @@ class EpisodeRewardManager:
                 return data.batch["rm_scores"]
 
         reward_tensor = torch.zeros_like(data.batch['responses'], dtype=torch.float32)
+        # Tensor for original rewards (without credit bonus)
+        original_reward_tensor = torch.zeros_like(data.batch['responses'], dtype=torch.float32)
+        # Tensor for credit-only rewards
+        credit_reward_tensor = torch.zeros_like(data.batch['responses'], dtype=torch.float32)
 
         already_print_data_sources = {}
 
@@ -71,12 +75,30 @@ class EpisodeRewardManager:
 
             episode_rewards = data_item.non_tensor_batch['episode_rewards']
             episode_lengths = data_item.non_tensor_batch['episode_lengths']
+            # Get original rewards (without credit bonus) and credit-only rewards
+            # Handle both dict-like and numpy array structures
+            if 'original_episode_rewards' in data_item.non_tensor_batch:
+                original_episode_rewards = data_item.non_tensor_batch['original_episode_rewards']
+            else:
+                original_episode_rewards = episode_rewards
+            
+            if 'credit_only_rewards' in data_item.non_tensor_batch:
+                credit_only_rewards = data_item.non_tensor_batch['credit_only_rewards']
+            else:
+                credit_only_rewards = 0.0
 
             if self.normalize_by_length:
                 score = episode_rewards / episode_lengths
+                original_score = original_episode_rewards / episode_lengths
+                credit_score = credit_only_rewards / episode_lengths
             else:
                 score = episode_rewards
+                original_score = original_episode_rewards
+                credit_score = credit_only_rewards
+            
             reward_tensor[i, valid_response_length - 1] = torch.tensor(score, dtype=torch.float32, device=prompt_ids.device)
+            original_reward_tensor[i, valid_response_length - 1] = torch.tensor(original_score, dtype=torch.float32, device=prompt_ids.device)
+            credit_reward_tensor[i, valid_response_length - 1] = torch.tensor(credit_score, dtype=torch.float32, device=prompt_ids.device)
 
             if data_source not in already_print_data_sources:
                 already_print_data_sources[data_source] = 0
@@ -86,10 +108,19 @@ class EpisodeRewardManager:
                 print(f"[{data_source}][prompt]", prompt_str)
                 print(f"[{data_source}][response]", response_str)
                 print(f"[{data_source}][score]", score)
+                print(f"[{data_source}][original_score]", original_score)
+                print(f"[{data_source}][credit_score]", credit_score)
 
         if return_dict:
+            # Debug logging
+            print(f"[EpisodeRewardManager] Generated reward tensors:")
+            print(f"[EpisodeRewardManager]   Total reward - mean: {reward_tensor.mean().item():.4f}, non-zero: {(reward_tensor != 0).sum().item()}")
+            print(f"[EpisodeRewardManager]   Original reward - mean: {original_reward_tensor.mean().item():.4f}, non-zero: {(original_reward_tensor != 0).sum().item()}")
+            print(f"[EpisodeRewardManager]   Credit reward - mean: {credit_reward_tensor.mean().item():.4f}, non-zero: {(credit_reward_tensor != 0).sum().item()}")
             return {
                 "reward_tensor": reward_tensor,
+                "original_reward_tensor": original_reward_tensor,
+                "credit_reward_tensor": credit_reward_tensor,
                 "reward_extra_info": {},
             }
         else:

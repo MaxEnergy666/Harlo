@@ -107,18 +107,20 @@ def compute_reward(data: DataProto, reward_fn):
         data: DataProto object containing the input data.
         reward_fn: Reward function to compute the reward.
     Returns:
-        Tuple of reward tensor and extra info dictionary.
+        Tuple of (reward_tensor, reward_extra_infos_dict, full_result_dict)
+        where full_result_dict contains all reward tensors including original and credit if available.
     """
     try:
         reward_result = reward_fn(data, return_dict=True)
         reward_tensor = reward_result["reward_tensor"]
         reward_extra_infos_dict = reward_result["reward_extra_info"]
+        # Return full result dict for additional tensors (original_reward_tensor, credit_reward_tensor)
+        return reward_tensor, reward_extra_infos_dict, reward_result
     except Exception as e:
         print(f"Error in reward_fn: {e}")
         reward_tensor = reward_fn(data)
         reward_extra_infos_dict = {}
-
-    return reward_tensor, reward_extra_infos_dict
+        return reward_tensor, reward_extra_infos_dict, None
 
 
 @ray.remote(num_cpus=1)
