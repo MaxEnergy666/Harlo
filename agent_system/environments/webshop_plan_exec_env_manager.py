@@ -16,6 +16,8 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         self.batch_id = None  # Track current batch ID
         self.num_envs = None  # Will be set in reset
         self._just_reset_envs = []  # Track which environments were just reset
+        self.overall_plans = []  # Store the overall plan from planner for each environment
+        self.planner_done = []  # Track whether planner has completed for each environment
         super().__init__(envs, projection_f, config)
     
     def reset(self, kwargs) -> Dict[str, Any]:
@@ -27,10 +29,13 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         self.current_agent_type = "planner"  # Start with planner
         # Reset plan-exec memory for dual-agent system - now a list of lists, one per environment
         self.plan_exec_memory = [[] for _ in range(self.num_envs)]
+        # Reset overall plans and planner_done flags
+        self.overall_plans = ["" for _ in range(self.num_envs)]
+        self.planner_done = [False for _ in range(self.num_envs)]
         # Build initial observations with planner template (init=True)
         formatted_text_obs = self.build_text_obs(obs, infos, init=True)
-        observations = {'text': formatted_text_obs, 
-                        'image': None, 
+        observations = {'text': formatted_text_obs,
+                        'image': None,
                         'anchor': obs.copy()
                         }
         # Store formatted text obs for logging in the first step
@@ -75,6 +80,8 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         for i, done in enumerate(dones):
             if done:
                 self.plan_exec_memory[i] = []
+                self.overall_plans[i] = ""
+                self.planner_done[i] = False
                 # Also reset the SimpleMemory for this environment
                 if hasattr(self.memory, 'reset_env'):
                     self.memory.reset_env(i)
@@ -85,8 +92,8 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         return next_observations, rewards, dones, infos
     
     def step_planner(self, planner_actions: List[str]):
-        """Handle planner step - planner creates plans"""
-        # Store planner action for each environment separately
+        """Handle planner step - planner creates the overall plan (only called once at the beginning)"""
+        # Store planner action and extract overall plan for each environment
         for i, action in enumerate(planner_actions):
             self.plan_exec_memory[i].append({
                 'step': len(self.plan_exec_memory[i]),
@@ -94,7 +101,12 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                 'action': action,
                 'timestamp': None
             })
-            
+
+            # Extract and store the overall plan
+            overall_plan = self.extract_plan_from_planner_output(action)
+            self.overall_plans[i] = overall_plan
+            self.planner_done[i] = True  # Mark planner as done for this environment
+
             # Log to file if batch_id is set
             if self.batch_id is not None:
                 step_info = {'step': len(self.plan_exec_memory[i])}
@@ -111,14 +123,14 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                     step_info=step_info,
                     input_text=input_text
                 )
-        
+
         # Only print log for first environment to avoid mixing
         if len(planner_actions) > 0:
             action = planner_actions[0]
             # Remove newlines from action for cleaner logging
             action_clean = action.replace('\n', ' ').replace('\r', ' ')
-            print(f"🔵 [PLANNER STEP]: {action_clean[:100]}{'...' if len(action_clean) > 100 else ''}")
-        
+            print(f"🔵 [PLANNER PLAN]: {action_clean[:100]}{'...' if len(action_clean) > 100 else ''}")
+
         # IMPORTANT: Set current_agent_type to "executor" BEFORE calling step()
         # so that build_text_obs generates executor-format observation for the next turn
         self.current_agent_type = "executor"
@@ -126,16 +138,16 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         return result
     
     def step_executor(self, executor_actions: List[str]):
-        """Handle executor step - executor executes actions based on plans"""
+        """Handle executor step - executor executes actions based on the overall plan"""
         # Store executor action for each environment separately
         for i, action in enumerate(executor_actions):
             self.plan_exec_memory[i].append({
                 'step': len(self.plan_exec_memory[i]),
-                'agent_type': 'executor', 
+                'agent_type': 'executor',
                 'action': action,
                 'timestamp': None
             })
-            
+
             # Log to file if batch_id is set
             if self.batch_id is not None:
                 step_info = {'step': len(self.plan_exec_memory[i])}
@@ -152,17 +164,17 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                     step_info=step_info,
                     input_text=input_text
                 )
-        
+
         # Only print log for first environment to avoid mixing
         if len(executor_actions) > 0:
             action = executor_actions[0]
             # Remove newlines from action for cleaner logging
             action_clean = action.replace('\n', ' ').replace('\r', ' ')
             print(f"🟢 [EXECUTOR STEP]: {action_clean[:100]}{'...' if len(action_clean) > 100 else ''}")
-        
-        # IMPORTANT: Set current_agent_type to "planner" BEFORE calling step()
-        # so that build_text_obs generates planner-format observation for the next turn
-        self.current_agent_type = "planner"
+
+        # Keep current_agent_type as "executor" since planner only runs once at the beginning
+        # All subsequent steps are handled by the executor
+        self.current_agent_type = "executor"
         result = self.step(executor_actions)
         return result
     
@@ -226,21 +238,23 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         """
         This function builds the text observation for the agent based on current agent type.
         For dual-agent system: uses PLANNER or EXECUTOR templates based on self.current_agent_type
+        New paradigm: Planner only runs once at the beginning to create an overall plan,
+        then Executor handles all subsequent steps using that overall plan.
         """
         postprocess_text_obs = []
-        
+
         # Check if any environments were just reset (done=True in previous step)
         # If so, treat them as init (no history) for this step only
         just_reset_set = getattr(self, '_just_reset_envs', [])
-        
+
         if not init and self.config.env.history_length > 0:
             memory_contexts, valid_lens = self.memory.fetch(
                     self.config.env.history_length,
                     obs_key="text_obs",
                     action_key="action")
-        
+
         for i in range(len(text_obs)):
-            
+
             available_actions = self.format_avail_actions(infos[i]['available_actions'])
             reformatted_available_actions = "\n".join(f"'{s}'," for s in available_actions)
 
@@ -248,36 +262,33 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             is_fresh_reset = i in just_reset_set
 
             if self.current_agent_type == "planner":
-                # Use planner template
+                # Planner only runs once at the beginning to create an overall plan
+                obs = PLANNER_TEMPLATE.format(
+                    task_description=self.tasks[i],
+                    current_observation=text_obs[i]
+                )
+            elif self.current_agent_type == "executor":
+                # Executor uses the overall plan from planner for all steps
+                overall_plan = self.overall_plans[i] if i < len(self.overall_plans) else ""
+
                 if init or self.config.env.history_length <= 0 or is_fresh_reset:
-                    obs = PLANNER_NO_HISTORY_TEMPLATE.format(
+                    obs = EXECUTOR_NO_HISTORY_TEMPLATE.format(
                         task_description=self.tasks[i],
-                        current_observation=text_obs[i]
+                        planner_plan=overall_plan,
+                        current_observation=text_obs[i],
+                        available_actions=reformatted_available_actions
                     )
                 else:
-                    obs = PLANNER_TEMPLATE.format(
+                    obs = EXECUTOR_TEMPLATE.format(
                         task_description=self.tasks[i],
+                        planner_plan=overall_plan,
                         step_count=len(self.memory[i]),
                         history_length=valid_lens[i],
                         environment_interaction_history=memory_contexts[i],
                         current_step=len(self.memory[i]) + 1,
-                        current_observation=text_obs[i]
+                        current_observation=text_obs[i],
+                        available_actions=reformatted_available_actions
                     )
-            elif self.current_agent_type == "executor":
-                # Use executor template - need to find the latest planner plan for this specific environment
-                latest_plan = ""
-                # Search in this environment's memory (plan_exec_memory[i])
-                for memory_item in reversed(self.plan_exec_memory[i]):
-                    if memory_item['agent_type'] == 'planner':
-                        latest_plan = self.extract_plan_from_planner_output(memory_item['action'])
-                        break
-                
-                obs = EXECUTOR_TEMPLATE.format(
-                    task_description=self.tasks[i],
-                    planner_plan=latest_plan,
-                    current_observation=text_obs[i],
-                    available_actions=reformatted_available_actions
-                )
             else:
                 # 警告：未识别的 agent 类型，无法生成对应的观测模板
                 print(f"[Warning] Unknown agent Type {self.current_agent_type}")
