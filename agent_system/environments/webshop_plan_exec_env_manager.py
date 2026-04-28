@@ -51,7 +51,10 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
 
         next_obs = self.format_obs(next_obs)
 
-        self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
+        # Only store to memory if current agent is executor (not planner)
+        # Planner's actions should not appear in the history interaction records
+        if self.current_agent_type == "executor":
+            self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
         self.pre_text_obs = next_obs
 
         # add action_valid to infos
