@@ -291,14 +291,10 @@ class TrajectoryCollector:
                 if data['active_masks']:
                     # Apply credit bonus to episode rewards (if enabled and episode_reward is 10)
                     credit_bonus = credit_bonuses[step_idx] if should_apply_credit else 0
-                    # Store original reward separately for wandb logging (raw episode reward without credit)
-                    original_reward = float(episode_rewards[bs])
                     # Store original reward separately for wandb logging
                     data['original_episode_rewards'] = episode_rewards[bs]
                     data['episode_rewards'] = episode_rewards[bs] + credit_bonus
                     data['credit_bonus'] = credit_bonus  # Store for debugging (always set, 0 if not applied)
-                    # Store credit-only reward for separate advantage computation
-                    data['credit_only_rewards'] = credit_bonus
                     # episode_lengths
                     data['episode_lengths'] = episode_lengths[bs]
                     # tool_callings
@@ -313,20 +309,6 @@ class TrajectoryCollector:
         gen_batch_output = DataProto.from_single_dict(
             data=collate_fn(effective_batch)
         )
-        
-        # Debug: Check if original_episode_rewards and credit_only_rewards are in the output
-        if 'original_episode_rewards' in gen_batch_output.non_tensor_batch:
-            orig_rewards = gen_batch_output.non_tensor_batch['original_episode_rewards']
-            print(f"[gather_rollout_data] original_episode_rewards - shape: {orig_rewards.shape}, mean: {orig_rewards.mean():.4f}")
-        else:
-            print(f"[gather_rollout_data] WARNING: original_episode_rewards not in output!")
-        
-        if 'credit_only_rewards' in gen_batch_output.non_tensor_batch:
-            credit_rewards = gen_batch_output.non_tensor_batch['credit_only_rewards']
-            print(f"[gather_rollout_data] credit_only_rewards - shape: {credit_rewards.shape}, mean: {credit_rewards.mean():.4f}")
-        else:
-            print(f"[gather_rollout_data] WARNING: credit_only_rewards not in output!")
-        
         return gen_batch_output, credit_details_list
 
     def vanilla_multi_turn_loop(
@@ -498,13 +480,13 @@ class TrajectoryCollector:
         # Save batch summary if logging is enabled
         if hasattr(envs, 'logger') and batch_id:
             summary_info = {
-                'completion_rate': float(success.get('success_rate', np.array([0])).mean()) if 'success_rate' in success and len(success['success_rate']) > 0 else 0.0,
                 'batch_size': batch_size,
                 'total_steps': episode_lengths.tolist(),
                 'total_rewards': episode_rewards.tolist(),
                 'success_metrics': {k: v.tolist() for k, v in success.items()},
                 'traj_uids': traj_uid.tolist(),
-                'tool_callings': tool_callings.tolist()
+                'tool_callings': tool_callings.tolist(),
+                'completion_rate': float(success.get('success_rate', np.array([0])).mean()) if 'success_rate' in success and len(success['success_rate']) > 0 else 0.0
             }
             envs.logger.save_batch_summary(batch_id, summary_info)
         

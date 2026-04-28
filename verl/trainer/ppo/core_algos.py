@@ -370,19 +370,14 @@ def compute_grpo_planner_executor_outcome_advantage(
     compute_mean_std_cross_steps: bool = True,
     planner_weight: float = 1.0,
     executor_weight: float = 1.0,
-    original_token_level_rewards: torch.Tensor = None,
-    credit_token_level_rewards: torch.Tensor = None,
 ):
     """
     Compute advantage for GRPO with planner-executor architecture.
     This method calculates separate advantages for planner and executor agents based on their distinct roles.
     
-    If original_token_level_rewards and credit_token_level_rewards are provided,
-    the advantages are computed separately for each and then averaged.
-    
     Args:
         token_level_rewards: `(torch.Tensor)`
-            shape is (bs, response_length) - total rewards (original + credit)
+            shape is (bs, response_length)
         response_mask: `(torch.Tensor)`
             shape is (bs, response_length)
         agent_types: `(np.ndarray)`
@@ -401,10 +396,6 @@ def compute_grpo_planner_executor_outcome_advantage(
             weight factor for planner advantages
         executor_weight: `(float)`
             weight factor for executor advantages
-        original_token_level_rewards: `(torch.Tensor, optional)`
-            shape is (bs, response_length) - original rewards without credit
-        credit_token_level_rewards: `(torch.Tensor, optional)`
-            shape is (bs, response_length) - credit-only rewards
 
     Returns:
         advantages: `(torch.Tensor)`
@@ -412,32 +403,20 @@ def compute_grpo_planner_executor_outcome_advantage(
         Returns: `(torch.Tensor)`
             shape is (bs, response_length)
     """
+    scores = token_level_rewards.sum(dim=-1)  # (bs,)
+    advantages = torch.zeros_like(scores)
     
-    def _compute_advantages_for_rewards(
-        rewards: torch.Tensor,
-        agent_types: np.ndarray,
-        index: np.ndarray,
-        traj_index: np.ndarray,
-        planner_weight: float,
-        executor_weight: float,
-        norm_adv_by_std_in_grpo: bool,
-        compute_mean_std_cross_steps: bool,
-        epsilon: float,
-    ) -> torch.Tensor:
-        """Helper function to compute advantages for a given reward tensor."""
-        scores = rewards.sum(dim=-1)  # (bs,)
-        advantages = torch.zeros_like(scores)
-        
-        # Separate planners and executors
-        planner_mask = np.array([agent_type == "planner" for agent_type in agent_types])
-        executor_mask = np.array([agent_type == "executor" for agent_type in agent_types])
-        
-        id2planner_scores = defaultdict(list)
-        id2executor_scores = defaultdict(list)
-        id2planner_indices = defaultdict(list)
-        id2executor_indices = defaultdict(list)
-        seen_pairs = set()
-        
+    # Separate planners and executors
+    planner_mask = np.array([agent_type == "planner" for agent_type in agent_types])
+    executor_mask = np.array([agent_type == "executor" for agent_type in agent_types])
+    
+    id2planner_scores = defaultdict(list)
+    id2executor_scores = defaultdict(list)
+    id2planner_indices = defaultdict(list)
+    id2executor_indices = defaultdict(list)
+    seen_pairs = set()
+    
+    with torch.no_grad():
         bsz = scores.shape[0]
         
         # Separate scores by agent type
@@ -489,59 +468,6 @@ def compute_grpo_planner_executor_outcome_advantage(
                     advantages[i] = (score - mean_score) / (std_score + epsilon) * executor_weight
                 else:
                     advantages[i] = (score - mean_score) * executor_weight
-        
-        return advantages
-    
-    with torch.no_grad():
-        # Check if we have separate original and credit rewards
-        if original_token_level_rewards is not None and credit_token_level_rewards is not None:
-            # Compute advantages separately for original and credit rewards
-            original_advantages = _compute_advantages_for_rewards(
-                original_token_level_rewards,
-                agent_types,
-                index,
-                traj_index,
-                planner_weight,
-                executor_weight,
-                norm_adv_by_std_in_grpo,
-                compute_mean_std_cross_steps,
-                epsilon,
-            )
-            
-            credit_advantages = _compute_advantages_for_rewards(
-                credit_token_level_rewards,
-                agent_types,
-                index,
-                traj_index,
-                planner_weight,
-                executor_weight,
-                norm_adv_by_std_in_grpo,
-                compute_mean_std_cross_steps,
-                epsilon,
-            )
-            
-            # Average the two advantages
-            advantages = (original_advantages + credit_advantages) / 2.0
-            
-            # Debug logging
-            print(f"[GRPO_PLANNER_EXECUTOR] Using separate reward computation")
-            print(f"[GRPO_PLANNER_EXECUTOR] Original advantages - mean: {original_advantages.mean().item():.4f}, std: {original_advantages.std().item():.4f}")
-            print(f"[GRPO_PLANNER_EXECUTOR] Credit advantages - mean: {credit_advantages.mean().item():.4f}, std: {credit_advantages.std().item():.4f}")
-            print(f"[GRPO_PLANNER_EXECUTOR] Final advantages - mean: {advantages.mean().item():.4f}, std: {advantages.std().item():.4f}")
-        else:
-            # Fall back to computing advantages from total rewards only
-            advantages = _compute_advantages_for_rewards(
-                token_level_rewards,
-                agent_types,
-                index,
-                traj_index,
-                planner_weight,
-                executor_weight,
-                norm_adv_by_std_in_grpo,
-                compute_mean_std_cross_steps,
-                epsilon,
-            )
-            print(f"[GRPO_PLANNER_EXECUTOR] Using total reward only (fallback)")
 
     advantages = advantages.unsqueeze(-1) * response_mask
     return advantages, advantages

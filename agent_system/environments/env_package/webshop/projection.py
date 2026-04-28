@@ -23,7 +23,7 @@ def webshop_projection(actions: List[str]):
     Expected format:
         <action>action_content</action>
         or
-        <subgoal>action_content</subgoal>
+        <plan>action_content</plan>
     """
     
     valids = [0] * len(actions)
@@ -32,7 +32,7 @@ def webshop_projection(actions: List[str]):
         original_str = actions[i]  # keep the original string
         actions[i] = actions[i].lower()
         
-        # Try to extract action from either <action> or <subgoal> tags
+        # Try to extract action from either <action> or <plan> tags
         action_found = False
         
         # Check for <action> tags first
@@ -41,16 +41,16 @@ def webshop_projection(actions: List[str]):
         start_idx = actions[i].find(start_tag)
         end_idx = actions[i].find(end_tag)
         
-        # If <action> tags not found, try <subgoal> tags
+        # If <action> tags not found, try <plan> tags
         if start_idx == -1 or end_idx == -1:
-            start_tag = "<subgoal>"
-            end_tag = "</subgoal>"
+            start_tag = "<plan>"
+            end_tag = "</plan>"
             start_idx = actions[i].find(start_tag)
             end_idx = actions[i].find(end_tag)
         
         try:
             if start_idx == -1 or end_idx == -1:
-                # If we can't find a valid action/subgoal block, mark as invalid
+                # If we can't find a valid action/plan block, mark as invalid
                 actions[i] = actions[i][-20:]
                 continue
 

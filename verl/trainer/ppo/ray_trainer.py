@@ -193,12 +193,6 @@ def apply_kl_penalty(data: DataProto, kl_ctrl: core_algos.AdaptiveKLController, 
     # according to https://github.com/huggingface/trl/blob/951ca1841f29114b969b57b26c7d3e80a39f75a0/trl/trainer/ppo_trainer.py#L837
     kl_ctrl.update(current_kl=current_kl, n_steps=batch_size)
     data.batch["token_level_rewards"] = token_level_rewards
-    
-    # Also apply KL penalty to original and credit reward tensors if they exist
-    if "original_token_level_scores" in data.batch:
-        data.batch["original_token_level_rewards"] = data.batch["original_token_level_scores"] - beta * kld
-    if "credit_token_level_scores" in data.batch:
-        data.batch["credit_token_level_rewards"] = data.batch["credit_token_level_scores"] - beta * kld
 
     metrics = {"actor/reward_kl_penalty": current_kl, "actor/reward_kl_penalty_coeff": beta}
 
@@ -208,14 +202,6 @@ def apply_invalid_action_penalty(data: DataProto, invalid_action_penalty_coef=fl
     reward_tensor = data.batch['token_level_scores']
     if 'step_rewards' in data.batch.keys():
         step_rewards = data.batch['step_rewards']
-    # Also get original and credit reward tensors if they exist
-    original_reward_tensor = None
-    credit_reward_tensor = None
-    if 'original_token_level_scores' in data.batch.keys():
-        original_reward_tensor = data.batch['original_token_level_scores']
-    if 'credit_token_level_scores' in data.batch.keys():
-        credit_reward_tensor = data.batch['credit_token_level_scores']
-    
     for i in range(len(data)):
         data_item = data[i]  # DataProtoItem
 
@@ -233,12 +219,6 @@ def apply_invalid_action_penalty(data: DataProto, invalid_action_penalty_coef=fl
 
         if 'step_rewards' in data.batch.keys():
             step_rewards[i] -= invalid_action_penalty_coef * action_invalids
-        
-        # Apply penalty to original and credit reward tensors as well
-        if original_reward_tensor is not None:
-            original_reward_tensor[i, valid_response_length - 1] -= invalid_action_penalty_coef * action_invalids
-        if credit_reward_tensor is not None:
-            credit_reward_tensor[i, valid_response_length - 1] -= invalid_action_penalty_coef * action_invalids
     
     valid_action_ratio = np.mean(data.non_tensor_batch['is_action_valid'].astype(np.float32)).item()
     metrics = {'episode/valid_action_ratio': valid_action_ratio}
@@ -383,20 +363,6 @@ def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, num_re
         if 'agent_type' not in data.non_tensor_batch:
             raise ValueError("GRPO_PLANNER_EXECUTOR requires agent_type information in data")
         
-        # Get original and credit reward tensors if available
-        original_token_level_rewards = None
-        credit_token_level_rewards = None
-        if 'original_token_level_rewards' in data.batch.keys():
-            original_token_level_rewards = data.batch['original_token_level_rewards']
-        if 'credit_token_level_rewards' in data.batch.keys():
-            credit_token_level_rewards = data.batch['credit_token_level_rewards']
-        
-        # Debug logging
-        print(f"[compute_advantage] GRPO_PLANNER_EXECUTOR called")
-        print(f"[compute_advantage]   Original rewards available: {original_token_level_rewards is not None}")
-        print(f"[compute_advantage]   Credit rewards available: {credit_token_level_rewards is not None}")
-        print(f"[compute_advantage]   Agent types: {set(data.non_tensor_batch['agent_type'])}")
-        
         advantages, returns = core_algos.compute_grpo_planner_executor_outcome_advantage(
             token_level_rewards=data.batch['token_level_rewards'],
             response_mask=data.batch['response_mask'],
@@ -406,8 +372,6 @@ def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, num_re
             norm_adv_by_std_in_grpo=norm_adv_by_std_in_grpo,
             planner_weight=kwargs.get('planner_weight', 1.0),
             executor_weight=kwargs.get('executor_weight', 1.0),
-            original_token_level_rewards=original_token_level_rewards,
-            credit_token_level_rewards=credit_token_level_rewards,
         )
         data.batch['advantages'] = advantages
         data.batch['returns'] = returns
@@ -1191,7 +1155,7 @@ class RayPPOTrainer:
                         if self.config.reward_model.launch_reward_fn_async:
                             future_reward = compute_reward_async.remote(batch, self.config, self.tokenizer)
                         else:
-                            reward_tensor, reward_extra_infos_dict, _ = compute_reward(batch, self.reward_fn)
+                            reward_tensor, reward_extra_infos_dict = compute_reward(batch, self.reward_fn)
 
                     # recompute old_log_probs
                     with _timer("old_log_prob", timing_raw):
@@ -1248,30 +1212,7 @@ class RayPPOTrainer:
                         # we combine with rule-based rm
                         reward_extra_infos_dict: dict[str, list]
                         if self.config.reward_model.launch_reward_fn_async:
-                            reward_result = ray.get(future_reward)
-                            # Handle tuple return (reward_tensor, extra_info, full_result_dict)
-                            if isinstance(reward_result, (tuple, list)) and len(reward_result) >= 3:
-                                reward_tensor, reward_extra_infos_dict, full_result_dict = reward_result
-                                # Store original and credit reward tensors if available
-                                if full_result_dict is not None:
-                                    if "original_reward_tensor" in full_result_dict:
-                                        batch.batch["original_token_level_scores"] = full_result_dict["original_reward_tensor"]
-                                        print(f"[ray_trainer] Loaded original_token_level_scores from async reward")
-                                    if "credit_reward_tensor" in full_result_dict:
-                                        batch.batch["credit_token_level_scores"] = full_result_dict["credit_reward_tensor"]
-                                        print(f"[ray_trainer] Loaded credit_token_level_scores from async reward")
-                            else:
-                                reward_tensor, reward_extra_infos_dict = reward_result[:2]
-                        else:
-                            reward_tensor, reward_extra_infos_dict, full_result_dict = compute_reward(batch, self.reward_fn)
-                            # Store original and credit reward tensors if available
-                            if full_result_dict is not None:
-                                if "original_reward_tensor" in full_result_dict:
-                                    batch.batch["original_token_level_scores"] = full_result_dict["original_reward_tensor"]
-                                    print(f"[ray_trainer] Loaded original_token_level_scores from reward fn")
-                                if "credit_reward_tensor" in full_result_dict:
-                                    batch.batch["credit_token_level_scores"] = full_result_dict["credit_reward_tensor"]
-                                    print(f"[ray_trainer] Loaded credit_token_level_scores from reward fn")
+                            reward_tensor, reward_extra_infos_dict = ray.get(future_reward)
                         batch.batch["token_level_scores"] = reward_tensor
 
                         print(f"{list(reward_extra_infos_dict.keys())=}")
@@ -1291,11 +1232,6 @@ class RayPPOTrainer:
                             metrics.update(kl_metrics)
                         else:
                             batch.batch["token_level_rewards"] = batch.batch["token_level_scores"]
-                            # Also set original and credit rewards if they exist
-                            if "original_token_level_scores" in batch.batch:
-                                batch.batch["original_token_level_rewards"] = batch.batch["original_token_level_scores"]
-                            if "credit_token_level_scores" in batch.batch:
-                                batch.batch["credit_token_level_rewards"] = batch.batch["credit_token_level_scores"]
 
                         # compute advantages, executed on the driver process
 
