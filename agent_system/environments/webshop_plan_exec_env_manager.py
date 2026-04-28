@@ -91,10 +91,14 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
 
         return next_observations, rewards, dones, infos
     
-    def step_planner(self, planner_actions: List[str]):
+    def step_planner(self, planner_actions: List[str], active_masks: List[bool] = None):
         """Handle planner step - planner creates the overall plan (only called once at the beginning)"""
         # Store planner action and extract overall plan for each environment
         for i, action in enumerate(planner_actions):
+            # Skip logging and memory storage for inactive environments
+            if active_masks is not None and not active_masks[i]:
+                continue
+
             self.plan_exec_memory[i].append({
                 'step': len(self.plan_exec_memory[i]),
                 'agent_type': 'planner',
@@ -137,10 +141,14 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         result = self.step(planner_actions)
         return result
     
-    def step_executor(self, executor_actions: List[str]):
+    def step_executor(self, executor_actions: List[str], active_masks: List[bool] = None):
         """Handle executor step - executor executes actions based on the overall plan"""
         # Store executor action for each environment separately
         for i, action in enumerate(executor_actions):
+            # Skip logging and memory storage for inactive environments
+            if active_masks is not None and not active_masks[i]:
+                continue
+
             self.plan_exec_memory[i].append({
                 'step': len(self.plan_exec_memory[i]),
                 'agent_type': 'executor',

@@ -412,10 +412,10 @@ class TrajectoryCollector:
                 current_agent = envs.get_current_agent_type()
                 if _step == 0 and current_agent == "planner":
                     # First step: Planner creates the overall plan
-                    next_obs, rewards, dones, infos = envs.step_planner(text_actions)
+                    next_obs, rewards, dones, infos = envs.step_planner(text_actions, active_masks.tolist())
                 else:
                     # All subsequent steps: Executor executes actions based on the overall plan
-                    next_obs, rewards, dones, infos = envs.step_executor(text_actions)
+                    next_obs, rewards, dones, infos = envs.step_executor(text_actions, active_masks.tolist())
             else:
                 next_obs, rewards, dones, infos = envs.step(text_actions)
 
@@ -459,13 +459,29 @@ class TrajectoryCollector:
             batch_list: list[dict] = to_list_of_dict(batch)
 
             for i in range(batch_size):
-                total_batch_list[i].append(batch_list[i])
-                total_infos[i].append(infos[i])
+                # Only collect data for active environments (not done yet)
+                # This prevents collecting data from environments that were auto-reset
+                if active_masks[i]:
+                    total_batch_list[i].append(batch_list[i])
+                    total_infos[i].append(infos[i])
 
             # Update done states
             is_done = np.logical_or(is_done, dones)
-                
+
             # Update observations for next step
+            # For environments that were already done (not active), keep the old observation
+            # to prevent using the auto-reset new task's observation from WebShop
+            if isinstance(next_obs, dict) and 'text' in next_obs:
+                # Handle dict observation format
+                for i in range(batch_size):
+                    if not active_masks[i]:
+                        # Environment was already done before this step
+                        # WebShop auto-reset returns a new task's observation
+                        # We should keep the old observation to avoid mixing tasks
+                        if isinstance(next_obs['text'], list):
+                            next_obs['text'][i] = obs['text'][i]
+                        if 'anchor' in next_obs and isinstance(next_obs['anchor'], list):
+                            next_obs['anchor'][i] = obs['anchor'][i]
             obs = next_obs
 
             # Break if all environments are done
