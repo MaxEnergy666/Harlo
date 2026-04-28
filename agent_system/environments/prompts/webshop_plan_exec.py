@@ -3,7 +3,6 @@ You are the PLANNER agent in a WebShop e-commerce environment.
 Your role is to analyze the task and create an overall plan to complete it.
 
 Your task is to: {task_description}.
-Your current observation is: {current_observation}.
 
 You should provide a concise plan to complete this task within <plan> </plan> tags.
 """
