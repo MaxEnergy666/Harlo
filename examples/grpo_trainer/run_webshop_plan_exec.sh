@@ -8,12 +8,12 @@ export OMP_NUM_THREADS=1
 export TQDM_DISABLE=1
 source /etc/network_turbo
 
-export ENABLE_CREDIT_ASSIGNMENT=True
+export ENABLE_CREDIT_ASSIGNMENT=False
 
 num_cpus_per_env_worker=0.05
 
-train_data_size=8
-val_data_size=32
+train_data_size=12
+val_data_size=2
 group_size=8
 
 # We only use data preparation to indicate the modality and the data size.
@@ -23,7 +23,7 @@ python3 -m examples.data_preprocess.prepare \
     --val_data_size $val_data_size
 
 
-CUDA_VISIBLE_DEVICES=0,1 python3 -m verl.trainer.main_ppo \
+CUDA_VISIBLE_DEVICES=0 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo_planner_executor \
     data.train_files=$HOME/data/verl-agent/text/train.parquet \
     data.val_files=$HOME/data/verl-agent/text/test.parquet \
@@ -34,7 +34,7 @@ CUDA_VISIBLE_DEVICES=0,1 python3 -m verl.trainer.main_ppo \
     data.filter_overlong_prompts=True \
     data.truncation='right' \
     data.return_raw_chat=True \
-    actor_rollout_ref.model.path=/root/autodl-fs/Qwen2.5-1.5B_lora_sft_0420 \
+    actor_rollout_ref.model.path=/root/autodl-tmp/Qwen2.5-1.5B_lora_sft_0428 \
     actor_rollout_ref.actor.optim.lr=1e-6 \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=64 \
@@ -60,18 +60,19 @@ CUDA_VISIBLE_DEVICES=0,1 python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.invalid_action_penalty_coef=0.1 \
     algorithm.use_kl_in_reward=False \
     env.env_name=WebshopPlanExec \
-    env.seed=0 \
-    env.max_steps=24 \
+    env.seed=42 \
+    env.max_steps=16 \
     env.rollout.n=$group_size \
     env.history_length=3 \
     env.resources_per_worker.num_cpus=$num_cpus_per_env_worker \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_webshop' \
-    trainer.experiment_name='grpo_qwen2.5_1.5b_plan_exec_ours' \
-    trainer.n_gpus_per_node=2 \
+    trainer.experiment_name='grpo_qwen2.5_1.5b_plan_exec_base' \
+    trainer.n_gpus_per_node=1 \
     trainer.nnodes=1 \
-    trainer.save_freq=-1 \
-    trainer.test_freq=10 \
+    trainer.save_freq=999 \
+    trainer.default_local_dir=/root/autodl-tmp/Qwen2.5-1.5B_lora_plan_exec_base \
+    trainer.test_freq=999 \
     trainer.total_epochs=150 \
-    trainer.val_before_train=True $@
+    trainer.val_before_train=False $@
