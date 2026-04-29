@@ -31,8 +31,8 @@ def remove_planner_plan_from_executor_input(executor_input: str) -> str:
     
     移除 "The planner's plan for this step is:" 到 "Your current observation is:" 之间的内容
     """
-    start_marker = "The planner's plan for this step is"
-    end_marker = "Your current observation is"
+    start_marker = "The planner's plan is"
+    end_marker = "[end of plan]"
     
     if start_marker in executor_input and end_marker in executor_input:
         start_idx = executor_input.find(start_marker)
@@ -337,9 +337,9 @@ def assign_credit_by_planner_executor_groups(
 ) -> Tuple[List[float], List[Dict]]:
     """
     Assign credit based on planner-executor PMI alignment using actor model.
-    For each planner-executor pair:
-    credit = PMI_diff * 0.1
-    where PMI_diff = PMI(z_p_plan, z_e_after_plan) - PMI(z_p_plan, z_e_before_plan)
+    New paradigm: One planner at the beginning, followed by multiple executors.
+    - Each executor's credit = its PMI_diff with the planner
+    - Planner's credit = mean of all executors' credits
     
     Args:
         trajectory: List of step data, containing 'agent_type', 'text_actions', 'input_texts' fields
@@ -355,9 +355,10 @@ def assign_credit_by_planner_executor_groups(
     credits = []
     credit_details = []
     
-    # First pass: identify groups and collect input/output texts
-    groups = []
-    current_group = []
+    # First pass: collect planner info and all executor steps
+    planner_input_text = None
+    planner_output_text = None
+    executor_steps = []  # List of (step_idx, input_text, output_text)
     
     for step_idx, step_data in enumerate(trajectory):
         agent_type_raw = step_data.get('agent_type', 'executor')
@@ -369,56 +370,31 @@ def assign_credit_by_planner_executor_groups(
         input_texts_raw = step_data.get('input_texts', '')
         input_texts = extract_string(input_texts_raw)
         
-        step_info = {
-            'step': step_idx,
-            'agent_type': agent_type,
-            'input_text': input_texts,
-            'output_text': text_actions,
-        }
-        
         if agent_type == 'planner':
-            if current_group:
-                groups.append(current_group)
-            current_group = [step_info]
+            planner_input_text = input_texts
+            planner_output_text = text_actions
         else:
-            current_group.append(step_info)
+            executor_steps.append({
+                'step': step_idx,
+                'input_text': input_texts,
+                'output_text': text_actions,
+            })
     
-    if current_group:
-        groups.append(current_group)
+    # Second pass: calculate PMI for each executor step with the planner
+    executor_credits = {}  # step_idx -> credit info
     
-    # Second pass: calculate credits using actor model
-    batch_items = []
-    group_indices = []
-    
-    for group_idx, group in enumerate(groups):
-        planner_input_text = None
-        planner_output_text = None
-        executor_input_text = None
-        executor_output_text = None
-        
-        for step_info in group:
-            if step_info['agent_type'] == 'planner':
-                planner_input_text = step_info['input_text']
-                planner_output_text = step_info['output_text']
-            else:
-                executor_input_text = step_info['input_text']
-                executor_output_text = step_info['output_text']
-        
-        if (planner_input_text is not None and planner_output_text is not None and
-            executor_input_text is not None and executor_output_text is not None):
+    if planner_input_text is not None and planner_output_text is not None and executor_steps:
+        # Prepare batch items for all executor steps
+        batch_items = []
+        for exec_step in executor_steps:
             batch_items.append({
                 'planner_input': planner_input_text,
                 'planner_output': planner_output_text,
-                'executor_input': executor_input_text,
-                'executor_output': executor_output_text
+                'executor_input': exec_step['input_text'],
+                'executor_output': exec_step['output_text']
             })
-            group_indices.append(group_idx)
-    
-    # 批量计算 PMI
-    group_credits = {}
-    if batch_items:
+        
         if actor_rollout_wg is not None and tokenizer is not None:
-            # 使用 actor 模型计算
             try:
                 results = batch_calculate_pmi_with_actor(
                     batch_items,
@@ -427,8 +403,10 @@ def assign_credit_by_planner_executor_groups(
                     temperature
                 )
                 
-                for idx, group_idx in enumerate(group_indices):
+                for idx, exec_step in enumerate(executor_steps):
                     result = results[idx]
+                    step_idx = exec_step['step']
+                    
                     if result.get('success'):
                         pmi_after = result['pmi_after']
                         pmi_before = result['pmi_before']
@@ -440,18 +418,16 @@ def assign_credit_by_planner_executor_groups(
                         pmi_diff = 0.0
                         credit = 0.0
                     
-                    group_credits[group_idx] = {
+                    executor_credits[step_idx] = {
                         'credit': credit,
                         'pmi_after': pmi_after,
                         'pmi_before': pmi_before,
                         'pmi_diff': pmi_diff,
                     }
-                    
-                    print(f"[Credit Debug] Group {group_idx} credit: {credit:.6f} (pmi_after={pmi_after:.6f}, pmi_before={pmi_before:.6f}, pmi_diff={pmi_diff:.6f})")
             except Exception as e:
                 print(f"[Credit] Error in batch calculation with actor: {e}")
-                for group_idx in group_indices:
-                    group_credits[group_idx] = {
+                for exec_step in executor_steps:
+                    executor_credits[exec_step['step']] = {
                         'credit': 0.0,
                         'pmi_after': 0.0,
                         'pmi_before': 0.0,
@@ -460,37 +436,56 @@ def assign_credit_by_planner_executor_groups(
         else:
             # 如果没有提供 actor_rollout_wg，返回零奖励
             print("[Credit] Warning: actor_rollout_wg or tokenizer not provided, returning zero credits")
-            for group_idx in group_indices:
-                group_credits[group_idx] = {
+            for exec_step in executor_steps:
+                executor_credits[exec_step['step']] = {
                     'credit': 0.0,
                     'pmi_after': 0.0,
                     'pmi_before': 0.0,
                     'pmi_diff': 0.0,
                 }
     
-    # Third pass: assign credits to each step
-    current_group_idx = -1
+    # Third pass: calculate planner's credit as mean of all executor credits
+    planner_step_idx = None
+    executor_credit_values = [info['credit'] for info in executor_credits.values()]
+    planner_credit = np.mean(executor_credit_values) if executor_credit_values else 0.0
+    planner_pmi_after = np.mean([info['pmi_after'] for info in executor_credits.values()]) if executor_credit_values else 0.0
+    planner_pmi_before = np.mean([info['pmi_before'] for info in executor_credits.values()]) if executor_credit_values else 0.0
+    planner_pmi_diff = np.mean([info['pmi_diff'] for info in executor_credits.values()]) if executor_credit_values else 0.0
+    
+    # Fourth pass: assign credits to each step
     for step_idx, step_data in enumerate(trajectory):
         agent_type_raw = step_data.get('agent_type', 'executor')
         agent_type = extract_string(agent_type_raw)
         
         if agent_type == 'planner':
-            current_group_idx += 1
+            # Planner gets the mean of all executor credits
+            credit = planner_credit
+            pmi_after = planner_pmi_after
+            pmi_before = planner_pmi_before
+            pmi_diff = planner_pmi_diff
+        else:
+            # Executor gets its own credit
+            credit_info = executor_credits.get(step_idx, {
+                'credit': 0.0,
+                'pmi_after': 0.0,
+                'pmi_before': 0.0,
+                'pmi_diff': 0.0,
+            })
+            credit = credit_info['credit']
+            pmi_after = credit_info['pmi_after']
+            pmi_before = credit_info['pmi_before']
+            pmi_diff = credit_info['pmi_diff']
         
-        group_credit_info = group_credits.get(current_group_idx, {
-            'credit': 0, 'pmi_after': 0, 'pmi_before': 0, 'pmi_diff': 0,
-        })
-        credit = group_credit_info['credit']
         credits.append(credit)
         
         credit_details.append({
             'step': step_idx,
             'agent_type': agent_type,
-            'group': current_group_idx,
             'credit_bonus': credit,
-            'pmi_after': group_credit_info['pmi_after'],
-            'pmi_before': group_credit_info['pmi_before'],
-            'pmi_diff': group_credit_info['pmi_diff'],
+            'pmi_after': pmi_after,
+            'pmi_before': pmi_before,
+            'pmi_diff': pmi_diff,
+            'num_executor_steps': len(executor_steps),
         })
     
     return credits, credit_details

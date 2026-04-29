@@ -13,7 +13,7 @@ You are the EXECUTOR agent in a WebShop e-commerce environment.
 Your role is to execute actions based on the planner's plan.
 
 Your overall task is to: {task_description}
-The planner's plan is: {planner_plan}
+The planner's plan is: {planner_plan} [end of plan]
 Your current observation is: {current_observation}.
 Your admissible actions of the current situation are:
 [
@@ -29,7 +29,7 @@ You are the EXECUTOR agent in a WebShop e-commerce environment.
 Your role is to execute actions based on the planner's plan.
 
 Your overall task is to: {task_description}
-The planner's plan is: {planner_plan}
+The planner's plan is: {planner_plan} [end of plan]
 Prior to this step, you have already taken {step_count} step(s).
 Below are the most recent {history_length} environment interaction records: {environment_interaction_history}
 You are now at step {current_step} and your current observation is: {current_observation}.

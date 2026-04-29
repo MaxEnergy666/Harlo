@@ -145,14 +145,16 @@ class PlanExecLogger:
         print(f"\n💰 [Credit Assignment] Env {env_id}:")
         print(f"   Original Episode Reward: {episode_reward}")
         print(f"   Total Steps: {len(credit_details)}")
-        print(f"   {'Step':<6} {'Agent':<10} {'Group':<6} {'pMI_After':<12} {'pMI_Before':<12} {'pMI_Diff':<12} {'Credit':<8} {'Total':<8}")
-        print(f"   {'-'*80}")
+        print(f"   {'Step':<6} {'Agent':<10} {'pMI_After':<12} {'pMI_Before':<12} {'pMI_Diff':<12} {'Credit':<8} {'Total':<8}")
+        print(f"   {'-'*72}")
         for detail in credit_details:
             total = episode_reward + detail['credit_bonus']
             pmi_after = detail.get('pmi_after', 0.0)
             pmi_before = detail.get('pmi_before', 0.0)
             pmi_diff = detail.get('pmi_diff', 0.0)
-            print(f"   {detail['step']:<6} {detail['agent_type']:<10} {detail['group']:<6} {pmi_after:<12.6f} {pmi_before:<12.6f} {pmi_diff:<12.6f} +{detail['credit_bonus']:<7.6f} {total:<8.2f}")
+            credit_bonus = detail['credit_bonus']
+            credit_sign = '+' if credit_bonus >= 0 else ''
+            print(f"   {detail['step']:<6} {detail['agent_type']:<10} {pmi_after:<12.6f} {pmi_before:<12.6f} {pmi_diff:<12.6f} {credit_sign}{credit_bonus:<7.6f} {total:<8.2f}")
         
     
     def get_batch_logs(self, batch_id: str, env_id: int) -> List[Dict[str, Any]]:

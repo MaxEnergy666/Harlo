@@ -408,22 +408,25 @@ class TrajectoryCollector:
             
             # Use appropriate step method based on agent type and step number
             # New paradigm: Planner only runs once at the beginning (step 0), then Executor handles all subsequent steps
+            # IMPORTANT: Get the agent type BEFORE calling step, as step() changes the current_agent_type
+            executed_agent_type = "executor"  # default
             if hasattr(envs, 'step_planner') and hasattr(envs, 'step_executor') and hasattr(envs, 'get_current_agent_type'):
                 current_agent = envs.get_current_agent_type()
                 if _step == 0 and current_agent == "planner":
                     # First step: Planner creates the overall plan
+                    executed_agent_type = "planner"
                     next_obs, rewards, dones, infos = envs.step_planner(text_actions, active_masks.tolist())
                 else:
                     # All subsequent steps: Executor executes actions based on the overall plan
+                    executed_agent_type = "executor"
                     next_obs, rewards, dones, infos = envs.step_executor(text_actions, active_masks.tolist())
             else:
                 next_obs, rewards, dones, infos = envs.step(text_actions)
 
-            # Check if environment supports dual-agent system and store agent_type after step
-            # This ensures the agent_type reflects the agent that just acted
+            # Store the agent type that just executed (not the next one to execute)
+            # This is crucial for credit assignment to identify planner vs executor steps
             if hasattr(envs, 'get_current_agent_type'):
-                agent_type = envs.get_current_agent_type()
-                batch.non_tensor_batch['agent_type'] = np.array([agent_type] * batch_size, dtype=object)
+                batch.non_tensor_batch['agent_type'] = np.array([executed_agent_type] * batch_size, dtype=object)
 
             
             if len(rewards.shape) == 2:
