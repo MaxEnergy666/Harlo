@@ -42,7 +42,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         # If fixed tasks are provided, override the extracted tasks
         if fixed_tasks is not None:
             self.tasks = fixed_tasks
-            print(f"[EnvManager] Using fixed tasks for ablation study: {self.tasks}")
+            # print(f"[EnvManager] Using fixed tasks for ablation study: {self.tasks}")
         
         self.num_envs = len(infos)
         obs = self.format_obs(obs)
