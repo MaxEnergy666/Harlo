@@ -612,8 +612,8 @@ class TrajectoryCollector:
         # Second rollout: without planner plan (for ablation study)
         # Use the same tasks AND goal indices as the first rollout to ensure fair comparison
         print("[Ablation] Starting second rollout: WITHOUT planner plan")
-        print(f"[Ablation] Using fixed tasks from first rollout: {tasks_with_plan}")
-        print(f"[Ablation] Using fixed goal indices from first rollout: {goal_indices_with_plan}")
+        # print(f"[Ablation] Using fixed tasks from first rollout: {tasks_with_plan}")
+        # print(f"[Ablation] Using fixed goal indices from first rollout: {goal_indices_with_plan}")
         batch_list_without_plan, rewards_without_plan, lengths_without_plan, success_without_plan, traj_uid_without_plan, tool_callings_without_plan, _, _ = self._single_rollout(
             gen_batch=gen_batch,
             actor_rollout_wg=actor_rollout_wg,
