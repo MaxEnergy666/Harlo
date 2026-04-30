@@ -8,7 +8,7 @@ export OMP_NUM_THREADS=1
 export TQDM_DISABLE=1
 source /etc/network_turbo
 
-export ENABLE_CREDIT_ASSIGNMENT=False
+export ENABLE_CREDIT_ASSIGNMENT=True
 
 num_cpus_per_env_worker=0.05
 
@@ -23,7 +23,7 @@ python3 -m examples.data_preprocess.prepare \
     --val_data_size $val_data_size
 
 
-CUDA_VISIBLE_DEVICES=0 python3 -m verl.trainer.main_ppo \
+CUDA_VISIBLE_DEVICES=0,1 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo_planner_executor \
     data.train_files=$HOME/data/verl-agent/text/train.parquet \
     data.val_files=$HOME/data/verl-agent/text/test.parquet \
@@ -68,11 +68,11 @@ CUDA_VISIBLE_DEVICES=0 python3 -m verl.trainer.main_ppo \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_webshop' \
-    trainer.experiment_name='grpo_qwen2.5_1.5b_plan_exec_base' \
-    trainer.n_gpus_per_node=1 \
+    trainer.experiment_name='grpo_qwen2.5_1.5b_plan_exec_ours' \
+    trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.save_freq=999 \
-    trainer.default_local_dir=/root/autodl-tmp/Qwen2.5-1.5B_lora_plan_exec_base \
+    trainer.default_local_dir=/root/autodl-tmp/Qwen2.5-1.5B_lora_plan_exec_ours \
     trainer.test_freq=999 \
-    trainer.total_epochs=150 \
+    trainer.total_epochs=120 \
     trainer.val_before_train=False $@
