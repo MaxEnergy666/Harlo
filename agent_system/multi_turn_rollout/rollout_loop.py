@@ -294,15 +294,19 @@ class TrajectoryCollector:
             
             # Determine planner reward based on ablation study results
             # Planner gets reward only if: with_plan=True AND without_plan=False
+            # Planner gets penalty (-10) if: with_plan=False AND without_plan=True
             planner_deserves_reward = False
+            planner_deserves_penalty = False
             if with_plan_success is not None and without_plan_success is not None:
                 planner_deserves_reward = with_plan_success[bs] and not without_plan_success[bs]
+                planner_deserves_penalty = not with_plan_success[bs] and without_plan_success[bs]
             
             # Print ablation results for this environment
             if with_plan_success is not None and without_plan_success is not None:
                 print(f"[Reward Debug] Env {bs}: with_plan_success={with_plan_success[bs]}, "
                       f"without_plan_success={without_plan_success[bs]}, "
                       f"planner_deserves_reward={planner_deserves_reward}, "
+                      f"planner_deserves_penalty={planner_deserves_penalty}, "
                       f"episode_reward={episode_rewards[bs]}")
             
             for step_idx, data in enumerate(trajectory):
@@ -321,6 +325,10 @@ class TrajectoryCollector:
                         if planner_deserves_reward:
                             data['episode_rewards'] = np.float32(episode_rewards[bs])
                             print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD={episode_rewards[bs]} (deserves reward)")
+                        elif planner_deserves_penalty:
+                            # Planner gets -10 penalty if plan caused failure but no-plan succeeded
+                            data['episode_rewards'] = np.float32(-10.0)
+                            print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD=-10 (penalty for harmful plan)")
                         else:
                             data['episode_rewards'] = np.float32(0.0)
                             print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD=0 (no reward)")
@@ -334,6 +342,7 @@ class TrajectoryCollector:
                     data['credit_bonus'] = credit_bonus  # Store for debugging (always set, 0 if not applied)
                     # Store ablation info for logging
                     data['planner_deserves_reward'] = planner_deserves_reward
+                    data['planner_deserves_penalty'] = planner_deserves_penalty
                     data['with_plan_success'] = with_plan_success[bs] if with_plan_success is not None else False
                     data['without_plan_success'] = without_plan_success[bs] if without_plan_success is not None else False
                     # episode_lengths
