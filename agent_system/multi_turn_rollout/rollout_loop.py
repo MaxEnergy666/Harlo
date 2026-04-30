@@ -354,30 +354,34 @@ class TrajectoryCollector:
 
     def _single_rollout(
             self,
-            gen_batch: DataProto, 
-            actor_rollout_wg, 
+            gen_batch: DataProto,
+            actor_rollout_wg,
             envs: EnvironmentManagerBase,
             use_planner_plan: bool = True,
             ablation_info: Dict = None,
+            fixed_tasks: list = None,
+            fixed_goal_indices: list = None,
         ) -> tuple:
         """
         Perform a single rollout (either with or without planner plan).
-        
+
         Parameters:
             gen_batch (DataProto): Initial batch with prompts
             actor_rollout_wg: Actor model workers
             envs: Environment manager
             use_planner_plan (bool): Whether to use planner plan in executor
             ablation_info (Dict): Information from the first rollout (for ablation study)
-        
+            fixed_tasks (list): Fixed tasks to use for this rollout (for ablation study)
+            fixed_goal_indices (list): Fixed goal indices for WebShop success evaluation (for ablation study)
+
         Returns:
-            total_batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings
+            total_batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings, tasks, goal_indices
         """
         batch_size = len(gen_batch.batch)
 
         # Generate unique batch ID for logging
         batch_id = str(uuid.uuid4())
-        
+
         # Set batch_id for environments if they support logging
         if hasattr(envs, 'batch_id'):
             envs.batch_id = batch_id
@@ -389,7 +393,13 @@ class TrajectoryCollector:
             envs.use_planner_plan = use_planner_plan
 
         # Initial observations from the environment
-        obs, infos = envs.reset(kwargs=gen_batch.non_tensor_batch.pop('env_kwargs', None))
+        # Pass fixed_tasks and fixed_goal_indices to ensure same tasks for ablation study
+        env_kwargs = gen_batch.non_tensor_batch.pop('env_kwargs', None) or {}
+        if fixed_tasks is not None:
+            env_kwargs['fixed_tasks'] = fixed_tasks
+        if fixed_goal_indices is not None:
+            env_kwargs['fixed_goal_indices'] = fixed_goal_indices
+        obs, infos = envs.reset(kwargs=env_kwargs)
 
         lenght_obs = len(obs['text']) if obs['text'] is not None else len(obs['image'])
         assert len(gen_batch.batch) == lenght_obs, f"gen_batch size {len(gen_batch.batch)} does not match obs size {lenght_obs}"
@@ -555,8 +565,12 @@ class TrajectoryCollector:
                 'completion_rate': float(success.get('success_rate', np.array([0])).mean()) if 'success_rate' in success and len(success['success_rate']) > 0 else 0.0
             }
             envs.logger.save_batch_summary(batch_id, summary_info)
-        
-        return total_batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings
+
+        # Get tasks and goal indices from environment for ablation study
+        tasks = envs.tasks if hasattr(envs, 'tasks') else None
+        goal_indices = envs.goal_indices if hasattr(envs, 'goal_indices') else None
+
+        return total_batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings, tasks, goal_indices
     
     def vanilla_multi_turn_loop(
             self,
@@ -585,23 +599,28 @@ class TrajectoryCollector:
             ablation_results (Dict): Results from ablation study (with_plan vs without_plan)
         """
         batch_size = len(gen_batch.batch)
-        
+
         # First rollout: with planner plan
         print("[Ablation] Starting first rollout: WITH planner plan")
-        batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan = self._single_rollout(
+        batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan, tasks_with_plan, goal_indices_with_plan = self._single_rollout(
             gen_batch=gen_batch,
             actor_rollout_wg=actor_rollout_wg,
             envs=envs,
             use_planner_plan=True,
         )
-        
+
         # Second rollout: without planner plan (for ablation study)
+        # Use the same tasks AND goal indices as the first rollout to ensure fair comparison
         print("[Ablation] Starting second rollout: WITHOUT planner plan")
-        batch_list_without_plan, rewards_without_plan, lengths_without_plan, success_without_plan, traj_uid_without_plan, tool_callings_without_plan = self._single_rollout(
+        print(f"[Ablation] Using fixed tasks from first rollout: {tasks_with_plan}")
+        print(f"[Ablation] Using fixed goal indices from first rollout: {goal_indices_with_plan}")
+        batch_list_without_plan, rewards_without_plan, lengths_without_plan, success_without_plan, traj_uid_without_plan, tool_callings_without_plan, _, _ = self._single_rollout(
             gen_batch=gen_batch,
             actor_rollout_wg=actor_rollout_wg,
             envs=envs,
             use_planner_plan=False,
+            fixed_tasks=tasks_with_plan,
+            fixed_goal_indices=goal_indices_with_plan,
         )
         
         # Store ablation results for credit assignment

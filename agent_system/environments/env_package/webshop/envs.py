@@ -172,9 +172,23 @@ class WebshopMultiProcessEnv(gym.Env):
 
         return obs_list, reward_list, done_list, info_list
 
-    def reset(self):
-        idx = self._rng.choice(self.goal_idxs, size=self.env_num, replace=False)
-        idx = np.repeat(idx, self.group_n).tolist()
+    def reset(self, fixed_indices=None):
+        """
+        Reset the environment.
+        
+        Args:
+            fixed_indices: Optional list of goal indices to use. If provided, 
+                          these indices will be used instead of random selection.
+                          Used for ablation study to ensure same tasks across rollouts.
+        """
+        if fixed_indices is not None:
+            # Use provided fixed indices (for ablation study)
+            idx = fixed_indices
+            print(f"[WebshopMultiProcessEnv] Using fixed goal indices: {idx}")
+        else:
+            # Randomly select goal indices
+            idx = self._rng.choice(self.goal_idxs, size=self.env_num, replace=False)
+            idx = np.repeat(idx, self.group_n).tolist()
 
         # Send reset commands to all workers
         futures = []
@@ -189,7 +203,7 @@ class WebshopMultiProcessEnv(gym.Env):
             obs_list.append(obs)
             info_list.append(info)
 
-        return obs_list, info_list
+        return obs_list, info_list, idx
 
     # ------------------------------------------------------------------
     # Convenience helpers ----------------------------------------------

@@ -22,8 +22,24 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         super().__init__(envs, projection_f, config)
     
     def reset(self, kwargs) -> Dict[str, Any]:
-        obs, infos = self.envs.reset()
+        # Check if fixed tasks and goal indices are provided (for ablation study)
+        fixed_tasks = kwargs.get('fixed_tasks', None) if kwargs else None
+        fixed_goal_indices = kwargs.get('fixed_goal_indices', None) if kwargs else None
+        
+        # Pass fixed_goal_indices to envs.reset() if provided
+        reset_result = self.envs.reset(fixed_indices=fixed_goal_indices)
+        obs, infos = reset_result[0], reset_result[1]
+        
+        # Save the goal indices used for this reset (for ablation study)
+        self.goal_indices = reset_result[2] if len(reset_result) > 2 else None
+        
         self.tasks = self.extract_task(obs)
+        
+        # If fixed tasks are provided, override the extracted tasks
+        if fixed_tasks is not None:
+            self.tasks = fixed_tasks
+            print(f"[EnvManager] Using fixed tasks for ablation study: {self.tasks}")
+        
         self.num_envs = len(infos)
         obs = self.format_obs(obs)
         # IMPORTANT: Reset agent type to planner BEFORE building observations
