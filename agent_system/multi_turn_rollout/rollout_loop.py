@@ -244,6 +244,7 @@ class TrajectoryCollector:
             traj_uid: np.ndarray,
             tool_callings: np.ndarray,
             actor_rollout_wg=None,
+            ablation_results: Dict = None,
             ) -> DataProto:
         """
         Collect and organize trajectory data, handling batch size adjustments to meet parallel training requirements.
@@ -256,6 +257,7 @@ class TrajectoryCollector:
             traj_uid (np.ndarray): Trajectory unique identifiers
             tool_callings (np.ndarray): Number of tool callings for each environment
             actor_rollout_wg: Actor rollout worker group for computing credit assignment
+            ablation_results (Dict): Results from ablation study (with_plan vs without_plan)
         Returns:
             DataProto: Collected and organized trajectory data
         """
@@ -264,6 +266,10 @@ class TrajectoryCollector:
         success_rate = {}
         for key, value in success.items():
             success_rate[key] = np.mean(value)
+        
+        # Get ablation results if available
+        with_plan_success = ablation_results.get('with_plan_success') if ablation_results else None
+        without_plan_success = ablation_results.get('without_plan_success') if ablation_results else None
         
         effective_batch = []
         credit_details_list = []  # Store credit details for logging
@@ -286,22 +292,50 @@ class TrajectoryCollector:
                 credit_bonuses = [0] * len(trajectory)
                 credit_details_list.append([])
             
+            # Determine planner reward based on ablation study results
+            # Planner gets reward only if: with_plan=True AND without_plan=False
+            planner_deserves_reward = False
+            if with_plan_success is not None and without_plan_success is not None:
+                planner_deserves_reward = with_plan_success[bs] and not without_plan_success[bs]
+            
+            # Print ablation results for this environment
+            if with_plan_success is not None and without_plan_success is not None:
+                print(f"[Reward Debug] Env {bs}: with_plan_success={with_plan_success[bs]}, "
+                      f"without_plan_success={without_plan_success[bs]}, "
+                      f"planner_deserves_reward={planner_deserves_reward}, "
+                      f"episode_reward={episode_rewards[bs]}")
+            
             for step_idx, data in enumerate(trajectory):
                 assert traj_uid[bs] == data['traj_uid'], "data is not from the same trajectory"
                 if data['active_masks']:
                     # Apply credit bonus to episode rewards (if enabled and episode_reward is 10)
                     credit_bonus = credit_bonuses[step_idx] if should_apply_credit else 0
-                    # Check if this step is from planner - planner gets 0 reward
+                    # Check if this step is from planner
                     agent_type = data.get('agent_type', 'executor')
                     is_planner = agent_type == 'planner'
                     # Store original reward separately for wandb logging
                     data['original_episode_rewards'] = episode_rewards[bs]
-                    # Planner gets 0 reward, executor gets full reward + credit bonus
+                    
                     if is_planner:
-                        data['episode_rewards'] = np.float32(0.0)
+                        # Planner gets reward only if it deserves it based on ablation study
+                        if planner_deserves_reward:
+                            data['episode_rewards'] = np.float32(episode_rewards[bs])
+                            print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD={episode_rewards[bs]} (deserves reward)")
+                        else:
+                            data['episode_rewards'] = np.float32(0.0)
+                            print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD=0 (no reward)")
                     else:
-                        data['episode_rewards'] = np.float32(episode_rewards[bs] + credit_bonus)
+                        # Executor gets full reward + credit bonus
+                        final_reward = episode_rewards[bs] + credit_bonus
+                        data['episode_rewards'] = np.float32(final_reward)
+                        print(f"[Reward Debug] Env {bs} Step {step_idx} (EXECUTOR): REWARD={final_reward} "
+                              f"(base={episode_rewards[bs]}, credit={credit_bonus})")
+                    
                     data['credit_bonus'] = credit_bonus  # Store for debugging (always set, 0 if not applied)
+                    # Store ablation info for logging
+                    data['planner_deserves_reward'] = planner_deserves_reward
+                    data['with_plan_success'] = with_plan_success[bs] if with_plan_success is not None else False
+                    data['without_plan_success'] = without_plan_success[bs] if without_plan_success is not None else False
                     # episode_lengths
                     data['episode_lengths'] = episode_lengths[bs]
                     # tool_callings
@@ -318,27 +352,27 @@ class TrajectoryCollector:
         )
         return gen_batch_output, credit_details_list
 
-    def vanilla_multi_turn_loop(
+    def _single_rollout(
             self,
             gen_batch: DataProto, 
             actor_rollout_wg, 
             envs: EnvironmentManagerBase,
-            ) -> DataProto:
+            use_planner_plan: bool = True,
+            ablation_info: Dict = None,
+        ) -> tuple:
         """
-        Collects trajectories through parallel agent-environment agent_loop.
+        Perform a single rollout (either with or without planner plan).
+        
         Parameters:
-            gen_batch (DataProto): Initial batch with prompts to start the agent_loop
-            actor_rollout_wg (WorkerGroup): Worker group containing the actor model for policy decisions
-            envs (EnvironmentManagerBase): Environment manager containing parallel environment instances
+            gen_batch (DataProto): Initial batch with prompts
+            actor_rollout_wg: Actor model workers
+            envs: Environment manager
+            use_planner_plan (bool): Whether to use planner plan in executor
+            ablation_info (Dict): Information from the first rollout (for ablation study)
         
         Returns:
-            total_batch_list (List[Dict]): List of trajectory data for each environment
-            episode_rewards (np.ndarray): Total rewards for each environment
-            episode_lengths (np.ndarray): Total steps for each environment
-            success (Dict[str, np.ndarray]): Success samples for each environment
-            traj_uid (np.ndarray): Trajectory unique identifiers
+            total_batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings
         """
-
         batch_size = len(gen_batch.batch)
 
         # Generate unique batch ID for logging
@@ -349,6 +383,10 @@ class TrajectoryCollector:
             envs.batch_id = batch_id
         if hasattr(envs, 'logger'):
             envs.logger.start_new_batch(batch_id)
+
+        # Set use_planner_plan flag for environments that support it
+        if hasattr(envs, 'use_planner_plan'):
+            envs.use_planner_plan = use_planner_plan
 
         # Initial observations from the environment
         obs, infos = envs.reset(kwargs=gen_batch.non_tensor_batch.pop('env_kwargs', None))
@@ -520,6 +558,78 @@ class TrajectoryCollector:
         
         return total_batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings
     
+    def vanilla_multi_turn_loop(
+            self,
+            gen_batch: DataProto, 
+            actor_rollout_wg, 
+            envs: EnvironmentManagerBase,
+            ) -> tuple:
+        """
+        Collects trajectories through parallel agent-environment agent_loop.
+        Performs two rollouts for ablation study:
+        1. First rollout: normal flow with planner plan
+        2. Second rollout: executor without planner plan
+        
+        Parameters:
+            gen_batch (DataProto): Initial batch with prompts to start the agent_loop
+            actor_rollout_wg (WorkerGroup): Worker group containing the actor model for policy decisions
+            envs (EnvironmentManagerBase): Environment manager containing parallel environment instances
+        
+        Returns:
+            total_batch_list (List[Dict]): List of trajectory data for each environment
+            episode_rewards (np.ndarray): Total rewards for each environment
+            episode_lengths (np.ndarray): Total steps for each environment
+            success (Dict[str, np.ndarray]): Success samples for each environment
+            traj_uid (np.ndarray): Trajectory unique identifiers
+            tool_callings (np.ndarray): Number of tool callings for each environment
+            ablation_results (Dict): Results from ablation study (with_plan vs without_plan)
+        """
+        batch_size = len(gen_batch.batch)
+        
+        # First rollout: with planner plan
+        print("[Ablation] Starting first rollout: WITH planner plan")
+        batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan = self._single_rollout(
+            gen_batch=gen_batch,
+            actor_rollout_wg=actor_rollout_wg,
+            envs=envs,
+            use_planner_plan=True,
+        )
+        
+        # Second rollout: without planner plan (for ablation study)
+        print("[Ablation] Starting second rollout: WITHOUT planner plan")
+        batch_list_without_plan, rewards_without_plan, lengths_without_plan, success_without_plan, traj_uid_without_plan, tool_callings_without_plan = self._single_rollout(
+            gen_batch=gen_batch,
+            actor_rollout_wg=actor_rollout_wg,
+            envs=envs,
+            use_planner_plan=False,
+        )
+        
+        # Store ablation results for credit assignment
+        # Determine success for each environment (using success_rate or won metric)
+        with_plan_success = np.array(success_with_plan.get('success_rate', [0] * batch_size), dtype=bool)
+        without_plan_success = np.array(success_without_plan.get('success_rate', [0] * batch_size), dtype=bool)
+        
+        ablation_results = {
+            'with_plan_success': with_plan_success,
+            'without_plan_success': without_plan_success,
+            'with_plan_rewards': rewards_with_plan,
+            'without_plan_rewards': rewards_without_plan,
+        }
+        
+        # Print ablation summary
+        print("\n" + "="*80)
+        print("[Ablation Summary]")
+        for i in range(batch_size):
+            planner_should_get_reward = with_plan_success[i] and not without_plan_success[i]
+            status = "✓ PLANNER REWARD" if planner_should_get_reward else "✗ NO REWARD"
+            print(f"  Env {i}: with_plan={with_plan_success[i]}, without_plan={without_plan_success[i]} "
+                  f"-> {status}")
+        print("="*80 + "\n")
+        
+        # Return the first rollout's data (with plan) as the main trajectory
+        # The ablation results will be used in gather_rollout_data for credit assignment
+        return batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan, ablation_results
+    
     def dynamic_multi_turn_loop(
             self,
             gen_batch: DataProto, 
@@ -558,17 +668,19 @@ class TrajectoryCollector:
                 print(f"valid num={len(total_batch_list)} < target num={self.config.data.train_batch_size * self.config.env.rollout.n}. Keep generating... ({try_count}/{max_try_count})")
             try_count += 1
 
-            batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings = self.vanilla_multi_turn_loop(
+            batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings, ablation_results = self.vanilla_multi_turn_loop(
                 gen_batch=gen_batch,
                 actor_rollout_wg=actor_rollout_wg,
                 envs=envs,
             )
-            batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings = filter_group_data(batch_list=batch_list, 
-                                                                                                episode_rewards=episode_rewards, 
-                                                                                                episode_lengths=episode_lengths, 
-                                                                                                success=success, 
-                                                                                                traj_uid=traj_uid, 
-                                                                                                tool_callings=tool_callings, 
+            # For dynamic sampling, we use the ablation results from the first rollout
+            # and apply them to the filtered data
+            batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings = filter_group_data(batch_list=batch_list,
+                                                                                                episode_rewards=episode_rewards,
+                                                                                                episode_lengths=episode_lengths,
+                                                                                                success=success,
+                                                                                                traj_uid=traj_uid,
+                                                                                                tool_callings=tool_callings,
                                                                                                 config=self.config,
                                                                                                 last_try=(try_count == max_try_count),
                                                                                                 )
@@ -620,8 +732,8 @@ class TrajectoryCollector:
                 envs=envs,
             )
         else:
-            # Vanilla Sampling   
-            total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid, totoal_tool_callings = \
+            # Vanilla Sampling with ablation study
+            total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid, totoal_tool_callings, ablation_results = \
                 self.vanilla_multi_turn_loop(
                 gen_batch=gen_batch,
                 actor_rollout_wg=actor_rollout_wg,
@@ -642,6 +754,7 @@ class TrajectoryCollector:
             traj_uid=total_traj_uid,
             tool_callings=totoal_tool_callings,
             actor_rollout_wg=actor_rollout_wg,
+            ablation_results=ablation_results if 'ablation_results' in locals() else None,
         )
         
         # Log credit assignment details (only if enabled)

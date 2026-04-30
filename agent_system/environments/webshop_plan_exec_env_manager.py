@@ -18,6 +18,7 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         self._just_reset_envs = []  # Track which environments were just reset
         self.overall_plans = []  # Store the overall plan from planner for each environment
         self.planner_done = []  # Track whether planner has completed for each environment
+        self.use_planner_plan = True  # Flag to control whether to use planner plan in executor
         super().__init__(envs, projection_f, config)
     
     def reset(self, kwargs) -> Dict[str, Any]:
@@ -280,7 +281,11 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
                 )
             elif self.current_agent_type == "executor":
                 # Executor uses the overall plan from planner for all steps
-                overall_plan = self.overall_plans[i] if i < len(self.overall_plans) else ""
+                # If use_planner_plan is False, pass empty plan (for ablation study)
+                if self.use_planner_plan:
+                    overall_plan = self.overall_plans[i] if i < len(self.overall_plans) else ""
+                else:
+                    overall_plan = ""  # No plan for ablation study
 
                 if init or self.config.env.history_length <= 0 or is_fresh_reset:
                     obs = EXECUTOR_NO_HISTORY_TEMPLATE.format(
