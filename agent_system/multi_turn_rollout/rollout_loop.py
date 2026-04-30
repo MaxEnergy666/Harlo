@@ -291,9 +291,16 @@ class TrajectoryCollector:
                 if data['active_masks']:
                     # Apply credit bonus to episode rewards (if enabled and episode_reward is 10)
                     credit_bonus = credit_bonuses[step_idx] if should_apply_credit else 0
+                    # Check if this step is from planner - planner gets 0 reward
+                    agent_type = data.get('agent_type', 'executor')
+                    is_planner = agent_type == 'planner'
                     # Store original reward separately for wandb logging
                     data['original_episode_rewards'] = episode_rewards[bs]
-                    data['episode_rewards'] = episode_rewards[bs] + credit_bonus
+                    # Planner gets 0 reward, executor gets full reward + credit bonus
+                    if is_planner:
+                        data['episode_rewards'] = np.float32(0.0)
+                    else:
+                        data['episode_rewards'] = np.float32(episode_rewards[bs] + credit_bonus)
                     data['credit_bonus'] = credit_bonus  # Store for debugging (always set, 0 if not applied)
                     # episode_lengths
                     data['episode_lengths'] = episode_lengths[bs]

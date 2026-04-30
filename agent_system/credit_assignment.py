@@ -156,6 +156,7 @@ def compute_log_probs_with_actor(
         log_probs: 每个样本的平均 log_prob (shape: [batch_size])
     """
     from verl import DataProto
+    from verl.protocol import pad_dataproto_to_divisor, unpad_dataproto
     
     # 创建 DataProto
     data = DataProto.from_single_dict(batch)
@@ -163,9 +164,15 @@ def compute_log_probs_with_actor(
     data.meta_info['micro_batch_size'] = len(batch['input_ids'])
     data.meta_info['use_dynamic_bsz'] = False
     
+    # Pad to be divisible by world_size
+    data_padded, pad_size = pad_dataproto_to_divisor(data, actor_rollout_wg.world_size)
+    
     # 调用 actor 计算 log_prob
     # 返回的是 DataProto 对象，包含 old_log_probs 和 entropys
-    output = actor_rollout_wg.compute_log_prob(data)
+    output = actor_rollout_wg.compute_log_prob(data_padded)
+    
+    # Unpad to get original batch size
+    output = unpad_dataproto(output, pad_size=pad_size)
     
     # 从 DataProto 中提取 log_probs
     if isinstance(output, DataProto):
@@ -339,7 +346,7 @@ def assign_credit_by_planner_executor_groups(
     Assign credit based on planner-executor PMI alignment using actor model.
     New paradigm: One planner at the beginning, followed by multiple executors.
     - Each executor's credit = its PMI_diff with the planner
-    - Planner's credit = mean of all executors' credits
+    - Planner's credit = 0 (disabled)
     
     Args:
         trajectory: List of step data, containing 'agent_type', 'text_actions', 'input_texts' fields
@@ -444,25 +451,18 @@ def assign_credit_by_planner_executor_groups(
                     'pmi_diff': 0.0,
                 }
     
-    # Third pass: calculate planner's credit as mean of all executor credits
-    planner_step_idx = None
-    executor_credit_values = [info['credit'] for info in executor_credits.values()]
-    planner_credit = np.mean(executor_credit_values) if executor_credit_values else 0.0
-    planner_pmi_after = np.mean([info['pmi_after'] for info in executor_credits.values()]) if executor_credit_values else 0.0
-    planner_pmi_before = np.mean([info['pmi_before'] for info in executor_credits.values()]) if executor_credit_values else 0.0
-    planner_pmi_diff = np.mean([info['pmi_diff'] for info in executor_credits.values()]) if executor_credit_values else 0.0
-    
-    # Fourth pass: assign credits to each step
+    # Third pass: assign credits to each step
+    # Note: Planner credit is disabled (always 0), only executor gets credit
     for step_idx, step_data in enumerate(trajectory):
         agent_type_raw = step_data.get('agent_type', 'executor')
         agent_type = extract_string(agent_type_raw)
         
         if agent_type == 'planner':
-            # Planner gets the mean of all executor credits
-            credit = planner_credit
-            pmi_after = planner_pmi_after
-            pmi_before = planner_pmi_before
-            pmi_diff = planner_pmi_diff
+            # Planner credit is disabled (set to 0)
+            credit = 0.0
+            pmi_after = 0.0
+            pmi_before = 0.0
+            pmi_diff = 0.0
         else:
             # Executor gets its own credit
             credit_info = executor_credits.get(step_idx, {
