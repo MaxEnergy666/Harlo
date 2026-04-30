@@ -276,10 +276,10 @@ class TrajectoryCollector:
         for bs in range(batch_size):
             trajectory = total_batch_list[bs]
             
-            # Compute credit assignment only if enabled and episode_reward is 10
-            should_apply_credit = ENABLE_CREDIT_ASSIGNMENT and episode_rewards[bs] == 10
+            # Compute PMI credit assignment only if enabled and episode_reward is 10
+            should_apply_pmi_credit = ENABLE_CREDIT_ASSIGNMENT and episode_rewards[bs] == 10
             
-            if should_apply_credit:
+            if should_apply_pmi_credit:
                 # 使用 actor 模型计算信用分配
                 credit_bonuses, credit_details = assign_credit_by_planner_executor_groups(
                     trajectory,
@@ -288,7 +288,7 @@ class TrajectoryCollector:
                 )
                 credit_details_list.append(credit_details)
             else:
-                # No credit assignment, use zero bonuses
+                # No PMI credit assignment, use zero bonuses
                 credit_bonuses = [0] * len(trajectory)
                 credit_details_list.append([])
             
@@ -312,8 +312,8 @@ class TrajectoryCollector:
             for step_idx, data in enumerate(trajectory):
                 assert traj_uid[bs] == data['traj_uid'], "data is not from the same trajectory"
                 if data['active_masks']:
-                    # Apply credit bonus to episode rewards (if enabled and episode_reward is 10)
-                    credit_bonus = credit_bonuses[step_idx] if should_apply_credit else 0
+                    # Apply PMI credit bonus to episode rewards (only if ENABLE_CREDIT_ASSIGNMENT is enabled)
+                    credit_bonus = credit_bonuses[step_idx] if should_apply_pmi_credit else 0
                     # Check if this step is from planner
                     agent_type = data.get('agent_type', 'executor')
                     is_planner = agent_type == 'planner'
@@ -321,7 +321,7 @@ class TrajectoryCollector:
                     data['original_episode_rewards'] = episode_rewards[bs]
                     
                     if is_planner:
-                        # Planner gets reward only if it deserves it based on ablation study
+                        # Planner gets reward/penalty based on ablation study results (always enabled)
                         if planner_deserves_reward:
                             data['episode_rewards'] = np.float32(episode_rewards[bs])
                             print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD={episode_rewards[bs]} (deserves reward)")
@@ -333,7 +333,7 @@ class TrajectoryCollector:
                             data['episode_rewards'] = np.float32(0.0)
                             print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD=0 (no reward)")
                     else:
-                        # Executor gets full reward + credit bonus
+                        # Executor gets full reward + PMI credit bonus (if enabled)
                         final_reward = episode_rewards[bs] + credit_bonus
                         data['episode_rewards'] = np.float32(final_reward)
                         print(f"[Reward Debug] Env {bs} Step {step_idx} (EXECUTOR): REWARD={final_reward} "
