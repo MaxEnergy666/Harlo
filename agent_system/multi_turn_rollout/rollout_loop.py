@@ -386,7 +386,7 @@ class TrajectoryCollector:
         if hasattr(envs, 'batch_id'):
             envs.batch_id = batch_id
         if hasattr(envs, 'logger'):
-            envs.logger.start_new_batch(batch_id)
+            envs.logger.start_new_batch(batch_id, use_planner_plan=use_planner_plan)
 
         # Set use_planner_plan flag for environments that support it
         if hasattr(envs, 'use_planner_plan'):
@@ -556,13 +556,13 @@ class TrajectoryCollector:
         # Save batch summary if logging is enabled
         if hasattr(envs, 'logger') and batch_id:
             summary_info = {
+                'completion_rate': float(success.get('success_rate', np.array([0])).mean()) if 'success_rate' in success and len(success['success_rate']) > 0 else 0.0,
                 'batch_size': batch_size,
                 'total_steps': episode_lengths.tolist(),
                 'total_rewards': episode_rewards.tolist(),
                 'success_metrics': {k: v.tolist() for k, v in success.items()},
                 'traj_uids': traj_uid.tolist(),
-                'tool_callings': tool_callings.tolist(),
-                'completion_rate': float(success.get('success_rate', np.array([0])).mean()) if 'success_rate' in success and len(success['success_rate']) > 0 else 0.0
+                'tool_callings': tool_callings.tolist()
             }
             envs.logger.save_batch_summary(batch_id, summary_info)
 
@@ -775,16 +775,5 @@ class TrajectoryCollector:
             actor_rollout_wg=actor_rollout_wg,
             ablation_results=ablation_results if 'ablation_results' in locals() else None,
         )
-        
-        # Log credit assignment details (only if enabled)
-        if ENABLE_CREDIT_ASSIGNMENT and hasattr(envs, 'logger') and hasattr(envs, 'batch_id'):
-            for bs, credit_details in enumerate(credit_details_list):
-                if credit_details:  # Only log if there are details
-                    envs.logger.log_credit_assignment(
-                        batch_id=envs.batch_id,
-                        env_id=bs,
-                        credit_details=credit_details,
-                        episode_reward=float(total_episode_rewards[bs])
-                    )
         
         return gen_batch_output

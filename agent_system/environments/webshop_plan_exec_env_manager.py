@@ -25,16 +25,20 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         # Check if fixed tasks and goal indices are provided (for ablation study)
         fixed_tasks = kwargs.get('fixed_tasks', None) if kwargs else None
         fixed_goal_indices = kwargs.get('fixed_goal_indices', None) if kwargs else None
-        
+
+        # Check if use_planner_plan is specified in kwargs (for ablation study logging)
+        if kwargs and 'use_planner_plan' in kwargs:
+            self.use_planner_plan = kwargs['use_planner_plan']
+
         # Pass fixed_goal_indices to envs.reset() if provided
         reset_result = self.envs.reset(fixed_indices=fixed_goal_indices)
         obs, infos = reset_result[0], reset_result[1]
-        
+
         # Save the goal indices used for this reset (for ablation study)
         self.goal_indices = reset_result[2] if len(reset_result) > 2 else None
-        
+
         self.tasks = self.extract_task(obs)
-        
+
         # If fixed tasks are provided, override the extracted tasks
         if fixed_tasks is not None:
             self.tasks = fixed_tasks

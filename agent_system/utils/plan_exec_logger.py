@@ -12,25 +12,33 @@ class PlanExecLogger:
         self.current_batch_dir = None
         self.current_batch_id = None
         self.batch_files = {}  # {env_id: file_path}
+        self.use_planner_plan = True  # 是否使用planner的plan，用于ablation study
         
-    def start_new_batch(self, batch_id: str):
-        """开始新的批次，创建批次文件夹"""
+    def start_new_batch(self, batch_id: str, use_planner_plan: bool = True):
+        """开始新的批次，创建批次文件夹
+        
+        Args:
+            batch_id: 批次ID
+            use_planner_plan: 是否使用planner的plan（用于ablation study区分两次rollout）
+        """
         self.current_batch_id = batch_id
+        self.use_planner_plan = use_planner_plan
         
-        # Generate timestamp-based folder name
+        # Generate timestamp-based folder name with ablation indicator
         timestamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
-        self.current_batch_dir = self.logs_dir / f"batch_{timestamp}"
+        plan_suffix = "_with_plan" if use_planner_plan else "_without_plan"
+        self.current_batch_dir = self.logs_dir / f"batch_{timestamp}{plan_suffix}"
         self.current_batch_dir.mkdir(parents=True, exist_ok=True)
         self.batch_files = {}
-        print(f"📁 Created batch directory: {self.current_batch_dir}")
+        print(f"📁 Created batch directory: {self.current_batch_dir} (use_planner_plan={use_planner_plan})")
         
     def log_planner_step(self, batch_id: str, env_id: int, action: str, step_info: Dict[str, Any], input_text: str = ""):
         """记录planner步骤"""
         if self.current_batch_id != batch_id:
             self.start_new_batch(batch_id)
-            
+
         file_path = self._get_env_file_path(env_id)
-        
+
         log_entry = {
             "timestamp": time.time(),
             "agent_type": "planner",
@@ -38,18 +46,19 @@ class PlanExecLogger:
             "input_text": input_text,
             "action": action,
             "environment_id": env_id,
-            "batch_id": batch_id
+            "batch_id": batch_id,
+            "use_planner_plan": self.use_planner_plan
         }
-        
+
         self._append_to_file(file_path, log_entry)
-        
+
     def log_executor_step(self, batch_id: str, env_id: int, action: str, step_info: Dict[str, Any], input_text: str = ""):
         """记录executor步骤"""
         if self.current_batch_id != batch_id:
             self.start_new_batch(batch_id)
-            
+
         file_path = self._get_env_file_path(env_id)
-        
+
         log_entry = {
             "timestamp": time.time(),
             "agent_type": "executor",
@@ -57,11 +66,12 @@ class PlanExecLogger:
             "input_text": input_text,
             "action": action,
             "environment_id": env_id,
-            "batch_id": batch_id
+            "batch_id": batch_id,
+            "use_planner_plan": self.use_planner_plan
         }
-        
+
         self._append_to_file(file_path, log_entry)
-        
+
     def log_step(self, batch_id: str, env_id: int, agent_type: str, action: str, step_info: Dict[str, Any], input_text: str = ""):
         """通用步骤记录方法"""
         if agent_type == "planner":
@@ -72,9 +82,9 @@ class PlanExecLogger:
             # 通用记录
             if self.current_batch_id != batch_id:
                 self.start_new_batch(batch_id)
-                
+
             file_path = self._get_env_file_path(env_id)
-            
+
             log_entry = {
                 "timestamp": time.time(),
                 "agent_type": agent_type,
@@ -82,7 +92,8 @@ class PlanExecLogger:
                 "action": action,
                 "input_text": input_text,
                 "environment_id": env_id,
-                "batch_id": batch_id
+                "batch_id": batch_id,
+                "use_planner_plan": self.use_planner_plan
             }
             
             self._append_to_file(file_path, log_entry)
