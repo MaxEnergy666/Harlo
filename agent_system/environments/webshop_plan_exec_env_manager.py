@@ -66,15 +66,15 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
         self.memory.reset(batch_size = len(infos))
         return observations, infos
 
-    def step(self, text_actions: List[str]):
+    def step(self, text_actions: List[str], store_to_memory: bool = True):
         actions, valids = self.projection_f(text_actions)
         next_obs, rewards, dones, infos = self.envs.step(actions)
 
         next_obs = self.format_obs(next_obs)
 
-        # Only store to memory if current agent is executor (not planner)
+        # Only store to memory if store_to_memory is True (False for planner steps)
         # Planner's actions should not appear in the history interaction records
-        if self.current_agent_type == "executor":
+        if store_to_memory:
             self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
         self.pre_text_obs = next_obs
 
@@ -160,9 +160,10 @@ class WebshopPlanExecEnvironmentManager(EnvironmentManagerBase):
             print(f"🔵 [PLANNER PLAN]: {action_clean[:100]}{'...' if len(action_clean) > 100 else ''}")
 
         # IMPORTANT: Set current_agent_type to "executor" BEFORE calling step()
-        # so that build_text_obs generates executor-format observation for the next turn
+        # so that build_text_obs generates executor-format observation for the next turn.
+        # Pass store_to_memory=False to ensure planner actions are NOT stored to memory.
         self.current_agent_type = "executor"
-        result = self.step(planner_actions)
+        result = self.step(planner_actions, store_to_memory=False)
         return result
     
     def step_executor(self, executor_actions: List[str], active_masks: List[bool] = None):
