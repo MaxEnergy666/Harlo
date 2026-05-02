@@ -244,6 +244,114 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
                 break
 
 
+class SciWorldEnvironmentManager(EnvironmentManagerBase):
+    """
+    EnvironmentManager for ScienceWorld.
+    """
+    def __init__(self, envs, projection_f, config):
+        self.memory = SimpleMemory()
+        single_agent_logs_dir = "logs"
+        self.logger = PlanExecLogger(logs_dir=single_agent_logs_dir)
+        self.batch_id = None
+        super().__init__(envs, projection_f, config)
+    
+    def reset(self, kwargs):
+        text_obs, infos = self.envs.reset()
+        
+        # Initialize the history buffer
+        self.memory.reset(batch_size=len(text_obs))
+        self.tasks = [info['task_description'] for info in infos]
+        self.pre_text_obs = text_obs
+        
+        full_text_obs = self.build_text_obs(text_obs, self.envs.get_admissible_commands, init=True)
+        self._current_formatted_text_obs = full_text_obs
+        return {'text': full_text_obs, 'image': None, 'anchor': text_obs}, infos
+    
+    def step(self, text_actions: List[str]):
+        # Log actions before executing them
+        if self.batch_id is not None:
+            for i, action in enumerate(text_actions):
+                step_info = {'step': len(self.memory[i])}
+                if hasattr(self, '_current_formatted_text_obs') and i < len(self._current_formatted_text_obs):
+                    input_text = self._current_formatted_text_obs[i]
+                else:
+                    input_text = ""
+                self.logger.log_step(
+                    batch_id=self.batch_id,
+                    env_id=i,
+                    agent_type='single_agent',
+                    action=action,
+                    step_info=step_info,
+                    input_text=input_text,
+                )
+        
+        actions, valids = self.projection_f(text_actions, self.envs.get_admissible_commands)
+        text_obs, rewards, dones, infos = self.envs.step(actions)
+        
+        self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
+        self.pre_text_obs = text_obs
+        
+        full_text_obs = self.build_text_obs(text_obs, self.envs.get_admissible_commands)
+        self._current_formatted_text_obs = full_text_obs
+        
+        # Add action_valid to infos
+        for i, info in enumerate(infos):
+            info['is_action_valid'] = to_numpy(valids[i])
+        
+        next_observations = {'text': full_text_obs, 'image': None, 'anchor': text_obs}
+        rewards = to_numpy(rewards)
+        dones = to_numpy(dones)
+        
+        return next_observations, rewards, dones, infos
+    
+    def build_text_obs(self, text_obs: List[str], admissible_actions: List[List[str]], init: bool = False) -> List[str]:
+        """
+        This function builds the text observation for the agent.
+        """
+        postprocess_text_obs = []
+        
+        if not init and self.config.env.history_length > 0:
+            memory_contexts, valid_lens = self.memory.fetch(
+                self.config.env.history_length,
+                obs_key="text_obs",
+                action_key="action"
+            )
+        
+        for i in range(len(text_obs)):
+            reformatted_admissible_actions = "\n ".join(f"'{s}'" for s in admissible_actions[i])
+            
+            if init or self.config.env.history_length <= 0:
+                obs = SCIWORLD_TEMPLATE_NO_HIS.format(
+                    task_description=self.tasks[i],
+                    current_observation=text_obs[i],
+                    admissible_actions=reformatted_admissible_actions
+                )
+            else:
+                obs = SCIWORLD_TEMPLATE.format(
+                    task_description=self.tasks[i],
+                    step_count=len(self.memory[i]),
+                    history_length=valid_lens[i],
+                    action_history=memory_contexts[i],
+                    current_step=len(self.memory[i]) + 1,
+                    current_observation=text_obs[i],
+                    admissible_commands=reformatted_admissible_actions
+                )
+            
+            postprocess_text_obs.append(obs)
+        
+        return postprocess_text_obs
+    
+    def _process_batch(self, batch_idx, total_batch_list, total_infos, success):
+        # Find the last entry with active masks
+        for i in reversed(range(len(total_batch_list[batch_idx]))):
+            batch_item = total_batch_list[batch_idx][i]
+            if batch_item['active_masks']:
+                info = total_infos[batch_idx][i]
+                won_value = float(info.get('won', False))
+                success['success_rate'].append(won_value)
+                return
+
+
 class SokobanEnvironmentManager(EnvironmentManagerBase):
     ACTION_LOOKUP = {
         0: "Still",
@@ -727,6 +835,38 @@ def make_envs(config):
         projection_f = partial(appworld_projection)
         envs = AppWorldEnvironmentManager(_envs, projection_f, config)
         val_envs = AppWorldEnvironmentManager(_val_envs, projection_f, config)
+        return envs, val_envs
+    elif "sciworld" in config.env.env_name.lower():
+        from agent_system.environments.env_package.sciworld import build_sciworld_envs, sciworld_projection
+        
+        env_kwargs = {
+            'jar_path': config.env.sciworld.get('jar_path', None),
+            'simplification_str': config.env.sciworld.get('simplification_str', ''),
+            'env_step_limit': config.env.sciworld.get('env_step_limit', 100),
+        }
+        
+        _envs = build_sciworld_envs(
+            task_idx=config.env.sciworld.task_idx,
+            seed=config.env.seed,
+            env_num=config.data.train_batch_size,
+            group_n=group_n,
+            resources_per_worker=resources_per_worker,
+            is_train=True,
+            env_kwargs=env_kwargs
+        )
+        _val_envs = build_sciworld_envs(
+            task_idx=config.env.sciworld.task_idx,
+            seed=config.env.seed + 1000,
+            env_num=config.data.val_batch_size,
+            group_n=1,
+            resources_per_worker=resources_per_worker,
+            is_train=False,
+            env_kwargs=env_kwargs
+        )
+        
+        projection_f = partial(sciworld_projection)
+        envs = SciWorldEnvironmentManager(_envs, projection_f, config)
+        val_envs = SciWorldEnvironmentManager(_val_envs, projection_f, config)
         return envs, val_envs
     else:
         print("Environment not supported")

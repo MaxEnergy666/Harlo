@@ -314,3 +314,8 @@ env:
   webshop:
     use_small: True
     human_goals: False
+  sciworld:
+    task_idx: 0 
+    jar_path: null  # ScienceWorld jar 文件路径，null 表示使用内置
+    simplification_str: ""  # 简化选项
+    env_step_limit: 100
