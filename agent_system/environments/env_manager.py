@@ -393,7 +393,8 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
         super().__init__(envs, projection_f, config)
     
     def reset(self, kwargs) -> Dict[str, Any]:
-        obs, infos = self.envs.reset()
+        reset_result = self.envs.reset()
+        obs, infos = reset_result[0], reset_result[1]
         self.tasks = self.extract_task(obs)
         obs = self.format_obs(obs)
         # infos = [None] * self.envs.num_envs

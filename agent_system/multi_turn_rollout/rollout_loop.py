@@ -583,21 +583,23 @@ class TrajectoryCollector:
     
     def vanilla_multi_turn_loop(
             self,
-            gen_batch: DataProto, 
-            actor_rollout_wg, 
+            gen_batch: DataProto,
+            actor_rollout_wg,
             envs: EnvironmentManagerBase,
             ) -> tuple:
         """
         Collects trajectories through parallel agent-environment agent_loop.
-        Performs two rollouts for ablation study:
+        Performs two rollouts for ablation study (only for dual-agent environments):
         1. First rollout: normal flow with planner plan
         2. Second rollout: executor without planner plan
-        
+
+        For single-agent environments, only performs one rollout.
+
         Parameters:
             gen_batch (DataProto): Initial batch with prompts to start the agent_loop
             actor_rollout_wg (WorkerGroup): Worker group containing the actor model for policy decisions
             envs (EnvironmentManagerBase): Environment manager containing parallel environment instances
-        
+
         Returns:
             total_batch_list (List[Dict]): List of trajectory data for each environment
             episode_rewards (np.ndarray): Total rewards for each environment
@@ -605,12 +607,18 @@ class TrajectoryCollector:
             success (Dict[str, np.ndarray]): Success samples for each environment
             traj_uid (np.ndarray): Trajectory unique identifiers
             tool_callings (np.ndarray): Number of tool callings for each environment
-            ablation_results (Dict): Results from ablation study (with_plan vs without_plan)
+            ablation_results (Dict or None): Results from ablation study (with_plan vs without_plan), None for single-agent
         """
         batch_size = len(gen_batch.batch)
 
-        # First rollout: with planner plan
-        print("[Ablation] Starting first rollout: WITH planner plan")
+        # Check if this is a dual-agent environment (has step_planner method)
+        is_dual_agent = hasattr(envs, 'step_planner') and hasattr(envs, 'step_executor')
+
+        # First rollout: with planner plan (for dual-agent) or normal rollout (for single-agent)
+        if is_dual_agent:
+            print("[Ablation] Starting first rollout: WITH planner plan")
+        else:
+            print("[Single Agent] Starting rollout")
         batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan, tasks_with_plan, goal_indices_with_plan = self._single_rollout(
             gen_batch=gen_batch,
             actor_rollout_wg=actor_rollout_wg,
@@ -618,7 +626,12 @@ class TrajectoryCollector:
             use_planner_plan=True,
         )
 
-        # Second rollout: without planner plan (for ablation study)
+        # For single-agent environments, skip the second rollout and ablation study
+        if not is_dual_agent:
+            print("[Single Agent] Rollout completed")
+            return batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan, None
+
+        # Second rollout: without planner plan (for ablation study, dual-agent only)
         # Use the same tasks AND goal indices as the first rollout to ensure fair comparison
         print("[Ablation] Starting second rollout: WITHOUT planner plan")
         # print(f"[Ablation] Using fixed tasks from first rollout: {tasks_with_plan}")
@@ -631,19 +644,19 @@ class TrajectoryCollector:
             fixed_tasks=tasks_with_plan,
             fixed_goal_indices=goal_indices_with_plan,
         )
-        
+
         # Store ablation results for credit assignment
         # Determine success for each environment (using success_rate or won metric)
         with_plan_success = np.array(success_with_plan.get('success_rate', [0] * batch_size), dtype=bool)
         without_plan_success = np.array(success_without_plan.get('success_rate', [0] * batch_size), dtype=bool)
-        
+
         ablation_results = {
             'with_plan_success': with_plan_success,
             'without_plan_success': without_plan_success,
             'with_plan_rewards': rewards_with_plan,
             'without_plan_rewards': rewards_without_plan,
         }
-        
+
         # Print ablation summary
         print("\n" + "="*80)
         print("[Ablation Summary]")
@@ -653,7 +666,7 @@ class TrajectoryCollector:
             print(f"  Env {i}: with_plan={with_plan_success[i]}, without_plan={without_plan_success[i]} "
                   f"-> {status}")
         print("="*80 + "\n")
-        
+
         # Return the first rollout's data (with plan) as the main trajectory
         # The ablation results will be used in gather_rollout_data for credit assignment
         return batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan, ablation_results
