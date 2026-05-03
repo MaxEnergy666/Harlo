@@ -245,6 +245,7 @@ class TrajectoryCollector:
             tool_callings: np.ndarray,
             actor_rollout_wg=None,
             ablation_results: Dict = None,
+            envs: EnvironmentManagerBase = None,
             ) -> DataProto:
         """
         Collect and organize trajectory data, handling batch size adjustments to meet parallel training requirements.
@@ -258,6 +259,7 @@ class TrajectoryCollector:
             tool_callings (np.ndarray): Number of tool callings for each environment
             actor_rollout_wg: Actor rollout worker group for computing credit assignment
             ablation_results (Dict): Results from ablation study (with_plan vs without_plan)
+            envs: Environment manager for logging credit assignment
         Returns:
             DataProto: Collected and organized trajectory data
         """
@@ -355,6 +357,18 @@ class TrajectoryCollector:
 
                     effective_batch.append(data)
             
+        # Log credit assignment details if logger is available
+        if envs is not None and hasattr(envs, 'logger') and hasattr(envs, 'batch_id'):
+            batch_id = envs.batch_id
+            for bs in range(batch_size):
+                if bs < len(credit_details_list) and credit_details_list[bs]:
+                    envs.logger.log_credit_assignment(
+                        batch_id=batch_id,
+                        env_id=bs,
+                        credit_details=credit_details_list[bs],
+                        episode_reward=float(episode_rewards[bs])
+                    )
+        
         # Convert trajectory data to DataProto format
         gen_batch_output = DataProto.from_single_dict(
             data=collate_fn(effective_batch)
@@ -796,6 +810,7 @@ class TrajectoryCollector:
             tool_callings=totoal_tool_callings,
             actor_rollout_wg=actor_rollout_wg,
             ablation_results=ablation_results if 'ablation_results' in locals() else None,
+            envs=envs,
         )
         
         return gen_batch_output
