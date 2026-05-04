@@ -452,7 +452,16 @@ def assign_credit_by_planner_executor_groups(
                 }
     
     # Third pass: assign credits to each step
-    # Note: Planner credit is disabled (always 0), only executor gets credit
+    # Note: Planner credit is disabled (always 0), only first executor step gets credit
+    # Find the first executor step index
+    first_executor_step_idx = None
+    for step_idx, step_data in enumerate(trajectory):
+        agent_type_raw = step_data.get('agent_type', 'executor')
+        agent_type = extract_string(agent_type_raw)
+        if agent_type != 'planner':
+            first_executor_step_idx = step_idx
+            break
+    
     for step_idx, step_data in enumerate(trajectory):
         agent_type_raw = step_data.get('agent_type', 'executor')
         agent_type = extract_string(agent_type_raw)
@@ -464,17 +473,22 @@ def assign_credit_by_planner_executor_groups(
             pmi_before = 0.0
             pmi_diff = 0.0
         else:
-            # Executor gets its own credit
+            # Only first executor step gets credit, others get 0
             credit_info = executor_credits.get(step_idx, {
                 'credit': 0.0,
                 'pmi_after': 0.0,
                 'pmi_before': 0.0,
                 'pmi_diff': 0.0,
             })
-            credit = credit_info['credit']
             pmi_after = credit_info['pmi_after']
             pmi_before = credit_info['pmi_before']
             pmi_diff = credit_info['pmi_diff']
+            
+            # Only assign credit to the first executor step
+            if step_idx == first_executor_step_idx:
+                credit = credit_info['credit']
+            else:
+                credit = 0.0
         
         credits.append(credit)
         
