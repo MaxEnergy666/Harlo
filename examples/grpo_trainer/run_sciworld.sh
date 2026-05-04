@@ -12,9 +12,9 @@ export ENABLE_CREDIT_ASSIGNMENT=False
 
 num_cpus_per_env_worker=0.05
 
-train_data_size=2
+train_data_size=12
 val_data_size=2
-group_size=2
+group_size=8
 
 # We only use data preparation to indicate the modality and the data size.
 python3 -m examples.data_preprocess.prepare \
@@ -34,7 +34,7 @@ CUDA_VISIBLE_DEVICES=0,1 python3 -m verl.trainer.main_ppo \
     data.filter_overlong_prompts=True \
     data.truncation='right' \
     data.return_raw_chat=True \
-    actor_rollout_ref.model.path=/root/autodl-fs/Qwen2.5-1.5B \
+    actor_rollout_ref.model.path=/root/autodl-fs/Qwen2.5-1.5B_sciworld_sa_lora_sft_0504 \
     actor_rollout_ref.actor.optim.lr=1e-6 \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=64 \
@@ -61,17 +61,18 @@ CUDA_VISIBLE_DEVICES=0,1 python3 -m verl.trainer.main_ppo \
     algorithm.use_kl_in_reward=False \
     env.env_name=SciWorld \
     env.seed=42 \
-    env.max_steps=15 \
+    env.max_steps=40 \
+    env.history_length=5 \
     env.rollout.n=$group_size \
     env.resources_per_worker.num_cpus=$num_cpus_per_env_worker \
     trainer.critic_warmup=0 \
-    trainer.logger=['console'] \
+    trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_sciworld' \
     trainer.experiment_name='grpo_qwen2.5_1.5b' \
     trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.save_freq=999 \
-    trainer.default_local_dir=/root/autodl-tmp/Qwen2.5-1.5B_sciworld_base \
+    trainer.default_local_dir=/root/autodl-tmp/Qwen2.5-1.5B_sciworld \
     trainer.test_freq=999 \
     trainer.total_epochs=120 \
     trainer.val_before_train=False $@
