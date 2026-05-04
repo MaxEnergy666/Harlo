@@ -1,6 +1,6 @@
 # --------------------- ScienceWorld --------------------- #
 SCIWORLD_TEMPLATE_NO_HIS = """
-You are a helpful assistant to do some scientific experiments in an environment.
+You are the EXECUTOR agent to do some scientific experiments in an environment.
 In the environment, there are several rooms: kitchen, foundry, workshop, bathroom, outside, living room, bedroom, greenhouse, art studio, and hallway. 
 You should explore the environment and find the items you need to complete the experiment. You can teleport to any room in one step. 
 All containers in the environment have already been opened, so you can directly get items from the containers.
@@ -34,7 +34,7 @@ You should choose an admissible action for current step and present it within <a
 """
 
 SCIWORLD_TEMPLATE = """
-You are a helpful assistant to do some scientific experiments in an environment.
+You are the EXECUTOR agent to do some scientific experiments in an environment.
 In the environment, there are several rooms: kitchen, foundry, workshop, bathroom, outside, living room, bedroom, greenhouse, art studio, and hallway. 
 You should explore the environment and find the items you need to complete the experiment. You can teleport to any room in one step. 
 All containers in the environment have already been opened, so you can directly get items from the containers.
