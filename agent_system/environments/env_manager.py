@@ -22,6 +22,7 @@ import os
 from agent_system.environments.prompts import *
 from agent_system.environments.base import EnvironmentManagerBase, to_numpy
 from agent_system.environments.webshop_plan_exec_env_manager import WebshopPlanExecEnvironmentManager
+from agent_system.environments.sciworld_plan_exec_env_manager import SciWorldPlanExecEnvironmentManager
 from agent_system.memory import SimpleMemory, SearchMemory
 from agent_system.utils.plan_exec_logger import PlanExecLogger
 from omegaconf import OmegaConf
@@ -865,8 +866,15 @@ def make_envs(config):
         )
         
         projection_f = partial(sciworld_projection)
-        envs = SciWorldEnvironmentManager(_envs, projection_f, config)
-        val_envs = SciWorldEnvironmentManager(_val_envs, projection_f, config)
+        
+        # Check if this is SciWorldPlanExec environment
+        if "planexec" in config.env.env_name.lower():
+            envs = SciWorldPlanExecEnvironmentManager(_envs, projection_f, config)
+            val_envs = SciWorldPlanExecEnvironmentManager(_val_envs, projection_f, config)
+        else:
+            envs = SciWorldEnvironmentManager(_envs, projection_f, config)
+            val_envs = SciWorldEnvironmentManager(_val_envs, projection_f, config)
+        
         return envs, val_envs
     else:
         print("Environment not supported")
