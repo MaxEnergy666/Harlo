@@ -69,17 +69,18 @@ class SciworldWorker:
     def step(self, action):
         """Execute a step in the environment"""
         observation, reward, done, info = self.env.step(action)
-        
+
         # Get valid actions for next step
         valid_actions = self.env.get_valid_action_object_combinations_with_templates()
         admissible_commands = [act["action"] for act in valid_actions]
-        
+
         info['admissible_commands'] = admissible_commands
         info['score'] = info.get('score', 0.0)
         info['won'] = done and info['score'] > 0
-        
-        # Use environment's original reward
-        
+
+        # Use custom reward based on won status
+        reward = 10.0 * float(info['won'])
+
         return observation, reward, done, info
     
     def get_task_names(self):
