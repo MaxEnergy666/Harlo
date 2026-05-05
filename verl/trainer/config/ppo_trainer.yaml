@@ -232,7 +232,7 @@ custom_reward_function:
   name: compute_score
 
 algorithm:
-  gamma: 1.0
+  gamma: 0.95
   lam: 1.0
   adv_estimator: gae
   norm_adv_by_std_in_grpo: True

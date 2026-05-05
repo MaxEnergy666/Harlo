@@ -149,10 +149,14 @@ class TaskRunner:
         else:
             raise NotImplementedError
 
-        reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=0, normalize_by_length=False)
+        # Get discount gamma for episode reward from config (default to 1.0, no discount)
+        # This encourages shorter trajectories when gamma < 1.0
+        discount_gamma = config.algorithm.get("gamma", 1.0)
+
+        reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=0, normalize_by_length=False, discount_gamma=discount_gamma)
 
         # Note that we always use function-based RM for validation
-        val_reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=1, normalize_by_length=False)
+        val_reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=1, normalize_by_length=False, discount_gamma=discount_gamma)
 
         resource_pool_manager = ResourcePoolManager(resource_pool_spec=resource_pool_spec, mapping=mapping)
 
