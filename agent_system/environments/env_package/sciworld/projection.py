@@ -21,6 +21,10 @@ def sciworld_projection(actions: List[str], action_pools: List[List[str]]):
     A function to process the actions for ScienceWorld environment.
     actions: the list of actions to be processed, it is a list of strings.
     action_pools: the list of action pools, each pool is a list of valid actions.
+    Expected format:
+        <action>action_content</action>
+        or
+        <plan>action_content</plan>
     """
 
     valids = [0] * len(actions)
@@ -29,17 +33,25 @@ def sciworld_projection(actions: List[str], action_pools: List[List[str]]):
         original_str = actions[i]  # keep the original string
         actions[i] = actions[i].lower()
 
-        # Check for <action> tags
+        # Try to extract action from either <action> or <plan> tags
+        action_found = False
+
+        # Check for <action> tags first
         start_tag = "<action>"
         end_tag = "</action>"
         start_idx = actions[i].find(start_tag)
         end_idx = actions[i].find(end_tag)
 
-        action_found = False
-        
+        # If <action> tags not found, try <plan> tags
+        if start_idx == -1 or end_idx == -1:
+            start_tag = "<plan>"
+            end_tag = "</plan>"
+            start_idx = actions[i].find(start_tag)
+            end_idx = actions[i].find(end_tag)
+
         try:
             if start_idx == -1 or end_idx == -1:
-                # If we can't find a valid <action>...</action> block, mark as invalid
+                # If we can't find a valid action/plan block, mark as invalid
                 actions[i] = actions[i][-30:]
                 continue
 
@@ -58,7 +70,7 @@ def sciworld_projection(actions: List[str], action_pools: List[List[str]]):
             # Check if there's any content after the closing tag
             content_after_end = original_str[end_idx + len(end_tag):].strip()
             if content_after_end:
-                # Invalid if there's content after </action>
+                # Invalid if there's content after </action> or </plan>
                 valids[i] = 0
             else:
                 valids[i] = 1
