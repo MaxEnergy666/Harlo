@@ -76,7 +76,7 @@ class SciworldWorker:
         
         info['admissible_commands'] = admissible_commands
         info['score'] = info.get('score', 0.0)
-        info['won'] = info.get('success', False) or (info.get('score', 0.0) >= 1.0)
+        info['won'] = done and info['score'] > 0
         
         # Use environment's original reward
         
