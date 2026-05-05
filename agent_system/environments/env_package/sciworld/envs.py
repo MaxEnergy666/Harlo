@@ -78,10 +78,9 @@ class SciworldWorker:
         info['score'] = info.get('score', 0.0)
         info['won'] = info.get('success', False) or (info.get('score', 0.0) >= 1.0)
         
-        # Compute reward: 10 for success, 0 otherwise
-        computed_reward = 10.0 if info['won'] else 0.0
+        # Use environment's original reward
         
-        return observation, computed_reward, done, info
+        return observation, reward, done, info
     
     def get_task_names(self):
         """Get available task names"""
