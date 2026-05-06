@@ -27,12 +27,29 @@ class SciWorldPlanExecEnvironmentManager(EnvironmentManagerBase):
         super().__init__(envs, projection_f, config)
 
     def reset(self, kwargs) -> Dict[str, Any]:
-        text_obs, infos = self.envs.reset()
+        # Check if fixed tasks and goal indices are provided (for ablation study)
+        fixed_tasks = kwargs.get('fixed_tasks', None) if kwargs else None
+        fixed_goal_indices = kwargs.get('fixed_goal_indices', None) if kwargs else None
+
+        # Check if use_planner_plan is specified in kwargs (for ablation study logging)
+        if kwargs and 'use_planner_plan' in kwargs:
+            self.use_planner_plan = kwargs['use_planner_plan']
+
+        # Pass fixed_goal_indices to envs.reset() if provided
+        text_obs, infos = self.envs.reset(fixed_indices=fixed_goal_indices)
+
+        # Save the goal indices used for this reset (for ablation study)
+        self.goal_indices = fixed_goal_indices
 
         # Initialize the history buffer
         self.num_envs = len(text_obs)
         self.memory.reset(batch_size=len(text_obs))
         self.tasks = [info['task_description'] for info in infos]
+
+        # If fixed tasks are provided, override the extracted tasks
+        if fixed_tasks is not None:
+            self.tasks = fixed_tasks
+
         self.pre_text_obs = text_obs
 
         # IMPORTANT: Reset agent type to planner BEFORE building observations
