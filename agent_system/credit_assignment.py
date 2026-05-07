@@ -345,8 +345,8 @@ def assign_credit_by_planner_executor_groups(
     """
     Assign credit based on planner-executor PMI alignment using actor model.
     New paradigm: One planner at the beginning, followed by multiple executors.
-    - Each executor's credit = its PMI_diff with the planner
-    - Planner's credit = 0 (disabled)
+    - Planner's credit = 0 (planner only gets counterfactual reward from ablation study)
+    - Each executor's credit = its PMI_diff with the planner (will be filtered by correlation)
     
     Args:
         trajectory: List of step data, containing 'agent_type', 'text_actions', 'input_texts' fields
@@ -356,7 +356,7 @@ def assign_credit_by_planner_executor_groups(
         
     Returns:
         Tuple of (credit_bonuses, credit_details)
-        - credit_bonuses: List of credit bonuses for each step
+        - credit_bonuses: List of credit bonuses for each step (raw pmi_diff, not clipped)
         - credit_details: List of detailed info for logging
     """
     credits = []
@@ -388,7 +388,7 @@ def assign_credit_by_planner_executor_groups(
             })
     
     # Second pass: calculate PMI for each executor step with the planner
-    executor_credits = {}  # step_idx -> credit info
+    executor_pmi_values = {}  # step_idx -> pmi info (raw values, no credit assigned yet)
     
     if planner_input_text is not None and planner_output_text is not None and executor_steps:
         # Prepare batch items for all executor steps
@@ -418,15 +418,12 @@ def assign_credit_by_planner_executor_groups(
                         pmi_after = result['pmi_after']
                         pmi_before = result['pmi_before']
                         pmi_diff = result['pmi_diff']
-                        credit = np.clip(pmi_diff * 10, -2.0, 2.0)
                     else:
                         pmi_after = 0.0
                         pmi_before = 0.0
                         pmi_diff = 0.0
-                        credit = 0.0
                     
-                    executor_credits[step_idx] = {
-                        'credit': credit,
+                    executor_pmi_values[step_idx] = {
                         'pmi_after': pmi_after,
                         'pmi_before': pmi_before,
                         'pmi_diff': pmi_diff,
@@ -434,68 +431,50 @@ def assign_credit_by_planner_executor_groups(
             except Exception as e:
                 print(f"[Credit] Error in batch calculation with actor: {e}")
                 for exec_step in executor_steps:
-                    executor_credits[exec_step['step']] = {
-                        'credit': 0.0,
+                    executor_pmi_values[exec_step['step']] = {
                         'pmi_after': 0.0,
                         'pmi_before': 0.0,
                         'pmi_diff': 0.0,
                     }
         else:
-            # 如果没有提供 actor_rollout_wg，返回零奖励
-            print("[Credit] Warning: actor_rollout_wg or tokenizer not provided, returning zero credits")
+            # 如果没有提供 actor_rollout_wg，返回零值
+            print("[Credit] Warning: actor_rollout_wg or tokenizer not provided, returning zero pmi values")
             for exec_step in executor_steps:
-                executor_credits[exec_step['step']] = {
-                    'credit': 0.0,
+                executor_pmi_values[exec_step['step']] = {
                     'pmi_after': 0.0,
                     'pmi_before': 0.0,
                     'pmi_diff': 0.0,
                 }
     
-    # Third pass: assign credits to each step
-    # Note: Planner credit is disabled (always 0), only first executor step gets credit
-    # Find the first executor step index
-    first_executor_step_idx = None
-    for step_idx, step_data in enumerate(trajectory):
-        agent_type_raw = step_data.get('agent_type', 'executor')
-        agent_type = extract_string(agent_type_raw)
-        if agent_type != 'planner':
-            first_executor_step_idx = step_idx
-            break
-    
+    # Third pass: collect raw pmi_diff values for each step
+    # Note: Planner gets 0 pmi values (counterfactual reward handled separately)
+    # Executor gets raw pmi_diff (credit will be assigned based on correlation in rollout_loop)
     for step_idx, step_data in enumerate(trajectory):
         agent_type_raw = step_data.get('agent_type', 'executor')
         agent_type = extract_string(agent_type_raw)
         
         if agent_type == 'planner':
-            # Planner credit is disabled (set to 0)
-            credit = 0.0
+            # Planner gets 0 (counterfactual reward is handled separately in rollout_loop)
             pmi_after = 0.0
             pmi_before = 0.0
             pmi_diff = 0.0
         else:
-            # Only first executor step gets credit, others get 0
-            credit_info = executor_credits.get(step_idx, {
-                'credit': 0.0,
+            # Executor gets raw pmi_diff
+            pmi_info = executor_pmi_values.get(step_idx, {
                 'pmi_after': 0.0,
                 'pmi_before': 0.0,
                 'pmi_diff': 0.0,
             })
-            pmi_after = credit_info['pmi_after']
-            pmi_before = credit_info['pmi_before']
-            pmi_diff = credit_info['pmi_diff']
-            
-            # Only assign credit to the first executor step
-            if step_idx == first_executor_step_idx:
-                credit = credit_info['credit']
-            else:
-                credit = 0.0
+            pmi_after = pmi_info['pmi_after']
+            pmi_before = pmi_info['pmi_before']
+            pmi_diff = pmi_info['pmi_diff']
         
-        credits.append(credit)
+        # Return raw pmi_diff as credit (will be filtered by correlation in rollout_loop)
+        credits.append(pmi_diff)
         
         credit_details.append({
             'step': step_idx,
             'agent_type': agent_type,
-            'credit_bonus': credit,
             'pmi_after': pmi_after,
             'pmi_before': pmi_before,
             'pmi_diff': pmi_diff,
@@ -503,3 +482,52 @@ def assign_credit_by_planner_executor_groups(
         })
     
     return credits, credit_details
+
+
+def compute_correlation_filter(
+    pmi_diffs: np.ndarray,
+    success_labels: np.ndarray,
+    correlation_threshold: float = 0.1
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    计算 pmi_diff 与成功率之间的相关系数，并返回相关性 mask
+    
+    Args:
+        pmi_diffs: 每个 step 的 pmi_diff 值，shape: [batch_size, num_steps]
+        success_labels: 每个 episode 的成功标签，shape: [batch_size]
+        correlation_threshold: 相关系数阈值，低于此值的 step 不给 bonus
+        
+    Returns:
+        correlation_mask: 每个 step 是否相关的 mask，shape: [batch_size, num_steps]
+        correlations: 每个 step 的相关系数数组，shape: [num_steps]
+    """
+    batch_size, num_steps = pmi_diffs.shape
+    
+    if batch_size < 3 or num_steps == 0:
+        # 样本太少，无法计算相关性，所有 step 都给予 bonus
+        return np.ones_like(pmi_diffs, dtype=bool), np.zeros(num_steps)
+    
+    # 计算每个 step 的 pmi_diff 与成功率的相关系数
+    correlations = []
+    for step_idx in range(num_steps):
+        step_pmi = pmi_diffs[:, step_idx]
+        # 计算 Pearson 相关系数
+        if np.std(step_pmi) > 1e-6 and np.std(success_labels) > 1e-6:
+            correlation = np.corrcoef(step_pmi, success_labels)[0, 1]
+            if np.isnan(correlation):
+                correlation = 0.0
+        else:
+            correlation = 0.0
+        correlations.append(correlation)
+    
+    correlations = np.array(correlations)
+    
+    # 对于每个 episode，只有正相关性超过阈值的 step 才给予 bonus
+    # 负相关意味着 PMI 越高成功率越低，不应该给予奖励
+    correlation_mask = np.zeros_like(pmi_diffs, dtype=bool)
+    for step_idx in range(num_steps):
+        # 只考虑正相关（PMI 越高，成功率越高）
+        if correlations[step_idx] >= correlation_threshold:
+            correlation_mask[:, step_idx] = True
+    
+    return correlation_mask, correlations
