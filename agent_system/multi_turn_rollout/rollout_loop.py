@@ -342,6 +342,16 @@ class TrajectoryCollector:
             print(f"  Executor Step {step_idx}: correlation={corr:+.4f} -> {status}")
         print(f"[Credit] Max correlation: {np.max(correlations):+.4f}, Min correlation: {np.min(correlations):+.4f}")
         
+        # Log correlation stats to file if logger is available
+        if envs is not None and hasattr(envs, 'logger') and hasattr(envs, 'batch_id'):
+            envs.logger.log_correlation_stats(
+                batch_id=envs.batch_id,
+                correlations=correlations,
+                correlation_mask=correlation_mask,
+                success_labels=success_labels_array,
+                threshold=0.1
+            )
+        
         # Third pass: assign rewards based on correlation filter
         effective_batch = []
         credit_details_list = []  # Store credit details for logging
