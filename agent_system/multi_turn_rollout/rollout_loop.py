@@ -24,7 +24,7 @@ from transformers import PreTrainedTokenizer
 import uuid
 from agent_system.multi_turn_rollout.utils import process_image, to_list_of_dict, torch_to_numpy, filter_group_data
 from agent_system.environments import EnvironmentManagerBase
-from agent_system.credit_assignment import assign_credit_by_planner_executor_groups, compute_correlation_filter
+from agent_system.credit_assignment import assign_credit_by_planner_executor_groups
 from typing import List, Dict
 from verl.protocol import pad_dataproto_to_divisor, unpad_dataproto
 
@@ -250,10 +250,6 @@ class TrajectoryCollector:
         """
         Collect and organize trajectory data, handling batch size adjustments to meet parallel training requirements.
         
-        New logic:
-        - Planner: Only gets counterfactual reward from ablation study (no PMI reward)
-        - Executor: Gets result reward + PMI reward (filtered by correlation with success)
-        
         Parameters:
             total_batch_list (List[List[Dict]): List of trajectory data for each environment
             episode_rewards (np.ndarray): Total rewards for each environment
@@ -277,88 +273,26 @@ class TrajectoryCollector:
         with_plan_success = ablation_results.get('with_plan_success') if ablation_results else None
         without_plan_success = ablation_results.get('without_plan_success') if ablation_results else None
         
-        # First pass: collect all PMI values and success labels for correlation computation
-        all_pmi_values = []  # List of lists, each inner list contains pmi_diff for each step in a trajectory
-        all_success_labels = []  # List of success labels for each trajectory
-        all_credit_details = []  # Store credit details temporarily
-        
+        effective_batch = []
+        credit_details_list = []  # Store credit details for logging
         for bs in range(batch_size):
             trajectory = total_batch_list[bs]
             
-            # Compute PMI values for all steps
-            should_apply_pmi_credit = ENABLE_CREDIT_ASSIGNMENT
+            # Compute PMI credit assignment only if enabled and episode_reward is 10
+            should_apply_pmi_credit = ENABLE_CREDIT_ASSIGNMENT and episode_rewards[bs] == 10
             
             if should_apply_pmi_credit:
-                pmi_values, credit_details = assign_credit_by_planner_executor_groups(
+                # 使用 actor 模型计算信用分配
+                credit_bonuses, credit_details = assign_credit_by_planner_executor_groups(
                     trajectory,
                     actor_rollout_wg=actor_rollout_wg,
                     tokenizer=self.tokenizer,
                 )
-                all_credit_details.append((pmi_values, credit_details))
-                # Extract pmi_diff for executor steps only
-                executor_pmi_values = []
-                for step_idx, data in enumerate(trajectory):
-                    agent_type = data.get('agent_type', 'executor')
-                    if agent_type != 'planner':
-                        executor_pmi_values.append(pmi_values[step_idx])
-                all_pmi_values.append(executor_pmi_values)
-                # Success label for this trajectory
-                success_label = 1.0 if episode_rewards[bs] > 0 else 0.0
-                all_success_labels.append(success_label)
+                credit_details_list.append(credit_details)
             else:
-                all_credit_details.append((None, []))
-                all_pmi_values.append([])
-                all_success_labels.append(0.0)
-        
-        # Second pass: compute correlation and assign filtered credits
-        # Find max number of executor steps across all trajectories
-        max_steps = max(len(pmi_list) for pmi_list in all_pmi_values) if all_pmi_values else 0
-        
-        # Build pmi_diff matrix [batch_size, max_steps]
-        pmi_diff_matrix = np.zeros((batch_size, max_steps))
-        for bs, pmi_list in enumerate(all_pmi_values):
-            for step_idx, pmi in enumerate(pmi_list):
-                pmi_diff_matrix[bs, step_idx] = pmi
-        
-        # Compute correlation filter
-        success_labels_array = np.array(all_success_labels)
-        correlation_mask, correlations = compute_correlation_filter(
-            pmi_diff_matrix,
-            success_labels_array,
-            correlation_threshold=0.1
-        )
-        
-        # Print correlation for each executor step
-        print("[Credit] Correlation between pmi_diff and success by executor step:")
-        for step_idx in range(len(correlations)):
-            corr = correlations[step_idx]
-            is_pos_corr = corr >= 0.1  # 只考虑正相关
-            if corr >= 0.1:
-                status = "✓ POSITIVE (will get bonus)"
-            elif corr <= -0.1:
-                status = "✗ NEGATIVE (no bonus)"
-            else:
-                status = "✗ not correlated (no bonus)"
-            print(f"  Executor Step {step_idx}: correlation={corr:+.4f} -> {status}")
-        print(f"[Credit] Max correlation: {np.max(correlations):+.4f}, Min correlation: {np.min(correlations):+.4f}")
-        
-        # Log correlation stats to file if logger is available
-        if envs is not None and hasattr(envs, 'logger') and hasattr(envs, 'batch_id'):
-            envs.logger.log_correlation_stats(
-                batch_id=envs.batch_id,
-                correlations=correlations,
-                correlation_mask=correlation_mask,
-                success_labels=success_labels_array,
-                threshold=0.1
-            )
-        
-        # Third pass: assign rewards based on correlation filter
-        effective_batch = []
-        credit_details_list = []  # Store credit details for logging
-        
-        for bs in range(batch_size):
-            trajectory = total_batch_list[bs]
-            pmi_values, credit_details = all_credit_details[bs]
+                # No PMI credit assignment, use zero bonuses
+                credit_bonuses = [0] * len(trajectory)
+                credit_details_list.append([])
             
             # Determine planner reward based on ablation study results
             # Planner gets reward only if: with_plan=True AND without_plan=False
@@ -369,54 +303,45 @@ class TrajectoryCollector:
                 planner_deserves_reward = with_plan_success[bs] and not without_plan_success[bs]
                 planner_deserves_penalty = not with_plan_success[bs] and without_plan_success[bs]
             
-            # Track executor step index for correlation mask
-            executor_step_idx = 0
-            updated_credit_details = []
+            # Print ablation results for this environment
+            # if with_plan_success is not None and without_plan_success is not None:
+                # print(f"[Reward Debug] Env {bs}: with_plan_success={with_plan_success[bs]}, "
+                #       f"without_plan_success={without_plan_success[bs]}, "
+                #       f"planner_deserves_reward={planner_deserves_reward}, "
+                #       f"planner_deserves_penalty={planner_deserves_penalty}, "
+                #       f"episode_reward={episode_rewards[bs]}")
             
             for step_idx, data in enumerate(trajectory):
                 assert traj_uid[bs] == data['traj_uid'], "data is not from the same trajectory"
                 if data['active_masks']:
+                    # Apply PMI credit bonus to episode rewards (only if ENABLE_CREDIT_ASSIGNMENT is enabled)
+                    credit_bonus = credit_bonuses[step_idx] if should_apply_pmi_credit else 0
                     # Check if this step is from planner
                     agent_type = data.get('agent_type', 'executor')
                     is_planner = agent_type == 'planner'
-                    
                     # Store original reward separately for wandb logging
                     data['original_episode_rewards'] = episode_rewards[bs]
                     
                     if is_planner:
-                        # Planner: Only gets counterfactual reward from ablation study
+                        # Planner gets reward/penalty based on ablation study results (always enabled)
                         if planner_deserves_reward:
                             data['episode_rewards'] = np.float32(episode_rewards[bs])
+                            # print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD={episode_rewards[bs]} (deserves reward)")
                         elif planner_deserves_penalty:
+                            # Planner gets -10 penalty if plan caused failure but no-plan succeeded
                             data['episode_rewards'] = np.float32(-10.0)
+                            # print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD=-10 (penalty for harmful plan)")
                         else:
                             data['episode_rewards'] = np.float32(0.0)
-                        credit_bonus = 0.0
-                        is_correlated = False
+                            # print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD=0 (no reward)")
                     else:
-                        # Executor: Gets result reward + PMI reward (filtered by correlation)
-                        if pmi_values is not None and executor_step_idx < max_steps:
-                            raw_pmi_diff = pmi_values[step_idx]
-                            # Apply correlation filter
-                            if correlation_mask[bs, executor_step_idx]:
-                                # This step's pmi_diff is correlated with success, give bonus
-                                credit_bonus = np.clip(raw_pmi_diff * 10, -2.0, 2.0)
-                                is_correlated = True
-                            else:
-                                # Not correlated, no bonus
-                                credit_bonus = 0.0
-                                is_correlated = False
-                        else:
-                            credit_bonus = 0.0
-                            is_correlated = False
-                        
-                        # Executor gets result reward + filtered PMI bonus
+                        # Executor gets full reward + PMI credit bonus (if enabled)
                         final_reward = episode_rewards[bs] + credit_bonus
                         data['episode_rewards'] = np.float32(final_reward)
-                        executor_step_idx += 1
+                        # print(f"[Reward Debug] Env {bs} Step {step_idx} (EXECUTOR): REWARD={final_reward} "
+                            #   f"(base={episode_rewards[bs]}, credit={credit_bonus})")
                     
-                    data['credit_bonus'] = credit_bonus
-                    data['pmi_correlated'] = is_correlated
+                    data['credit_bonus'] = credit_bonus  # Store for debugging (always set, 0 if not applied)
                     # Store ablation info for logging
                     data['planner_deserves_reward'] = planner_deserves_reward
                     data['planner_deserves_penalty'] = planner_deserves_penalty
@@ -431,15 +356,6 @@ class TrajectoryCollector:
                         data[key] = value
 
                     effective_batch.append(data)
-                    
-                    # Update credit details for logging
-                    if credit_details and step_idx < len(credit_details):
-                        detail = credit_details[step_idx].copy()
-                        detail['credit_bonus'] = credit_bonus
-                        detail['pmi_correlated'] = is_correlated
-                        updated_credit_details.append(detail)
-            
-            credit_details_list.append(updated_credit_details)
             
         # Log credit assignment details if logger is available
         if envs is not None and hasattr(envs, 'logger') and hasattr(envs, 'batch_id'):

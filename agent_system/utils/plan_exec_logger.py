@@ -3,7 +3,6 @@ import json
 import time
 from typing import List, Dict, Any
 from pathlib import Path
-import numpy as np
 
 class PlanExecLogger:
     """独立的双agent交互日志管理器"""
@@ -192,84 +191,6 @@ class PlanExecLogger:
             
         batch_dirs = [d.name for d in self.logs_dir.iterdir() if d.is_dir() and d.name.startswith('batch_')]
         return sorted(batch_dirs)
-    
-    def log_correlation_stats(self, batch_id: str, correlations: np.ndarray, correlation_mask: np.ndarray, 
-                              success_labels: np.ndarray, threshold: float = 0.1):
-        """
-        记录每个 batch 的各个 executor step 的相关系数值
-        
-        Args:
-            batch_id: 批次ID
-            correlations: 每个 step 的相关系数数组，shape: [num_steps]
-            correlation_mask: 每个 step 是否通过相关性阈值，shape: [batch_size, num_steps]
-            success_labels: 每个 episode 的成功标签，shape: [batch_size]
-            threshold: 相关性阈值
-        """
-        if self.current_batch_id != batch_id:
-            self.start_new_batch(batch_id)
-        
-        # 构建每个 step 的详细信息
-        step_stats = []
-        for step_idx in range(len(correlations)):
-            corr = correlations[step_idx]
-            # 计算该 step 通过 mask 的比例
-            pass_rate = np.mean(correlation_mask[:, step_idx]) if correlation_mask.shape[0] > 0 else 0.0
-            
-            step_stats.append({
-                'step_idx': step_idx,
-                'correlation': float(corr),
-                'abs_correlation': float(abs(corr)),
-                'is_positive': bool(corr > 0),
-                'is_correlated': bool(abs(corr) >= threshold),
-                'will_get_bonus': bool(corr >= threshold),  # 只有正相关才给 bonus
-                'pass_rate': float(pass_rate),  # 有多少比例的 episode 会通过该 step
-            })
-        
-        # 统计信息
-        summary = {
-            'num_steps': len(correlations),
-            'num_positive': sum(1 for s in step_stats if s['is_positive']),
-            'num_negative': sum(1 for s in step_stats if not s['is_positive']),
-            'num_correlated': sum(1 for s in step_stats if s['is_correlated']),
-            'num_will_get_bonus': sum(1 for s in step_stats if s['will_get_bonus']),
-            'max_correlation': float(np.max(correlations)) if len(correlations) > 0 else 0.0,
-            'min_correlation': float(np.min(correlations)) if len(correlations) > 0 else 0.0,
-            'mean_abs_correlation': float(np.mean(np.abs(correlations))) if len(correlations) > 0 else 0.0,
-            'success_rate': float(np.mean(success_labels)) if len(success_labels) > 0 else 0.0,
-        }
-        
-        log_data = {
-            'timestamp': time.time(),
-            'batch_id': batch_id,
-            'threshold': threshold,
-            'summary': summary,
-            'step_correlations': step_stats,
-        }
-        
-        # 保存到文件
-        file_path = self.current_batch_dir / "correlation_stats.json"
-        with open(file_path, 'w', encoding='utf-8') as f:
-            json.dump(log_data, f, indent=2, ensure_ascii=False)
-        
-        # 同时打印到控制台
-        print(f"\n📊 [Correlation Stats] Batch: {batch_id}")
-        print(f"   Threshold: {threshold}")
-        print(f"   Success Rate: {summary['success_rate']:.2%}")
-        print(f"   Steps: {summary['num_steps']} | Positive: {summary['num_positive']} | "
-              f"Negative: {summary['num_negative']} | Will Get Bonus: {summary['num_will_get_bonus']}")
-        print(f"   Correlation Range: [{summary['min_correlation']:+.4f}, {summary['max_correlation']:+.4f}] "
-              f"(Mean Abs: {summary['mean_abs_correlation']:.4f})")
-        print(f"   {'Step':<6} {'Correlation':<12} {'Status':<20} {'Pass Rate':<10}")
-        print(f"   {'-'*50}")
-        for stat in step_stats:
-            if stat['will_get_bonus']:
-                status = "✓ BONUS"
-            elif stat['is_correlated']:
-                status = "✗ NEGATIVE"
-            else:
-                status = "✗ NOT CORRELATED"
-            print(f"   {stat['step_idx']:<6} {stat['correlation']:>+10.4f}   {status:<20} {stat['pass_rate']:>8.2%}")
-        print()
     
     def cleanup_old_batches(self, keep_recent: int = 10):
         """清理旧的批次，保留最近的N个批次"""
