@@ -278,8 +278,8 @@ class TrajectoryCollector:
         for bs in range(batch_size):
             trajectory = total_batch_list[bs]
             
-            # Compute PMI credit assignment only if enabled and episode_reward is 10
-            should_apply_pmi_credit = ENABLE_CREDIT_ASSIGNMENT and episode_rewards[bs] == 10
+            # Compute PMI credit assignment only if enabled
+            should_apply_pmi_credit = ENABLE_CREDIT_ASSIGNMENT
             
             if should_apply_pmi_credit:
                 # 使用 actor 模型计算信用分配
@@ -325,8 +325,10 @@ class TrajectoryCollector:
                     if is_planner:
                         # Planner gets reward/penalty based on ablation study results (always enabled)
                         if planner_deserves_reward:
-                            data['episode_rewards'] = np.float32(episode_rewards[bs])
-                            # print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD={episode_rewards[bs]} (deserves reward)")
+                            # Planner gets 10 + credit_bonus only when it deserves reward
+                            final_reward = 10 + credit_bonus
+                            data['episode_rewards'] = np.float32(final_reward)
+                            # print(f"[Reward Debug] Env {bs} Step {step_idx} (PLANNER): REWARD={final_reward} (deserves reward + credit)")
                         elif planner_deserves_penalty:
                             # Planner gets -10 penalty if plan caused failure but no-plan succeeded
                             data['episode_rewards'] = np.float32(-10.0)
