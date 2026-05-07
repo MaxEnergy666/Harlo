@@ -76,10 +76,11 @@ class SciworldWorker:
 
         info['admissible_commands'] = admissible_commands
         info['score'] = info.get('score', 0.0)
-        info['won'] = done and info['score'] > 0
+        # isCompleted=True means task ended; score==100 means fully correct
+        info['won'] = done and info['score'] >= 100
 
-        # Use custom reward based on won status
-        reward = 10.0 * float(info['won'])
+        # Only give reward at terminal step to avoid accumulation across steps
+        reward = (info['score'] / 10.0) if done else 0.0
 
         return observation, reward, done, info
     
