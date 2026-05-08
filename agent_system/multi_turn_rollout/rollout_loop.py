@@ -246,6 +246,7 @@ class TrajectoryCollector:
             actor_rollout_wg=None,
             ablation_results: Dict = None,
             envs: EnvironmentManagerBase = None,
+            goal_indices: np.ndarray = None,
             ) -> DataProto:
         """
         Collect and organize trajectory data, handling batch size adjustments to meet parallel training requirements.
@@ -356,6 +357,9 @@ class TrajectoryCollector:
                     # success_rate
                     for key, value in success_rate.items():
                         data[key] = value
+                    # goal_indices and per-env success for task tracking
+                    data['goal_index'] = int(goal_indices[bs]) if goal_indices is not None and bs < len(goal_indices) else -1
+                    data['env_success'] = float(success.get('success_rate', [0])[bs]) if 'success_rate' in success and bs < len(success['success_rate']) else 0.0
 
                     effective_batch.append(data)
             
@@ -578,6 +582,10 @@ class TrajectoryCollector:
                     episode_lengths=episode_lengths,
                     )
         
+        # Get tasks and goal indices from environment for ablation study
+        tasks = envs.tasks if hasattr(envs, 'tasks') else None
+        goal_indices = envs.goal_indices if hasattr(envs, 'goal_indices') else None
+        
         # Save batch summary if logging is enabled
         if hasattr(envs, 'logger') and batch_id:
             summary_info = {
@@ -587,13 +595,11 @@ class TrajectoryCollector:
                 'total_rewards': episode_rewards.tolist(),
                 'success_metrics': {k: v.tolist() for k, v in success.items()},
                 'traj_uids': traj_uid.tolist(),
-                'tool_callings': tool_callings.tolist()
+                'tool_callings': tool_callings.tolist(),
+                'goal_indices': list(goal_indices) if goal_indices is not None else None,
+                'task_descriptions': tasks if tasks is not None else None,
             }
             envs.logger.save_batch_summary(batch_id, summary_info)
-
-        # Get tasks and goal indices from environment for ablation study
-        tasks = envs.tasks if hasattr(envs, 'tasks') else None
-        goal_indices = envs.goal_indices if hasattr(envs, 'goal_indices') else None
 
         return total_batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings, tasks, goal_indices
     
@@ -645,7 +651,7 @@ class TrajectoryCollector:
         # For single-agent environments, skip the second rollout and ablation study
         if not is_dual_agent:
             print("[Single Agent] Rollout completed")
-            return batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan, None
+            return batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan, None, goal_indices_with_plan
 
         # Second rollout: without planner plan (for ablation study, dual-agent only)
         # Use the same tasks AND goal indices as the first rollout to ensure fair comparison
@@ -685,7 +691,7 @@ class TrajectoryCollector:
 
         # Return the first rollout's data (with plan) as the main trajectory
         # The ablation results will be used in gather_rollout_data for credit assignment
-        return batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan, ablation_results
+        return batch_list_with_plan, rewards_with_plan, lengths_with_plan, success_with_plan, traj_uid_with_plan, tool_callings_with_plan, ablation_results, goal_indices_with_plan
     
     def dynamic_multi_turn_loop(
             self,
@@ -716,6 +722,7 @@ class TrajectoryCollector:
         total_success = []
         total_traj_uid = []
         total_tool_callings = []
+        total_goal_indices = []
         try_count: int = 0
         max_try_count = self.config.algorithm.filter_groups.max_num_gen_batches
 
@@ -725,7 +732,7 @@ class TrajectoryCollector:
                 print(f"valid num={len(total_batch_list)} < target num={self.config.data.train_batch_size * self.config.env.rollout.n}. Keep generating... ({try_count}/{max_try_count})")
             try_count += 1
 
-            batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings, ablation_results = self.vanilla_multi_turn_loop(
+            batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings, ablation_results, goal_indices = self.vanilla_multi_turn_loop(
                 gen_batch=gen_batch,
                 actor_rollout_wg=actor_rollout_wg,
                 envs=envs,
@@ -748,14 +755,22 @@ class TrajectoryCollector:
             total_success.append(success)
             total_traj_uid.append(traj_uid)
             total_tool_callings.append(tool_callings)
+            total_goal_indices.append(goal_indices)
 
         total_episode_rewards = np.concatenate(total_episode_rewards, axis=0)
         total_episode_lengths = np.concatenate(total_episode_lengths, axis=0)
         total_success = {key: np.concatenate([success[key] for success in total_success], axis=0) for key in total_success[0].keys()}
         total_traj_uid = np.concatenate(total_traj_uid, axis=0)
         total_tool_callings = np.concatenate(total_tool_callings, axis=0)
+        if total_goal_indices and total_goal_indices[0] is not None:
+            flat_indices = []
+            for g in total_goal_indices:
+                flat_indices.extend(list(g))
+            total_goal_indices = np.array(flat_indices)
+        else:
+            total_goal_indices = None
 
-        return total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid, total_tool_callings
+        return total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid, total_tool_callings, total_goal_indices
 
     def multi_turn_loop(
             self,
@@ -782,15 +797,16 @@ class TrajectoryCollector:
         # Initial observations from the environment
         if self.config.algorithm.filter_groups.enable and is_train:
             # Dynamic Sampling (for DAPO and Dynamic GiGPO)
-            total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid, totoal_tool_callings = \
+            total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid, totoal_tool_callings, total_goal_indices = \
                 self.dynamic_multi_turn_loop(
                 gen_batch=gen_batch,
                 actor_rollout_wg=actor_rollout_wg,
                 envs=envs,
             )
+            ablation_results = None
         else:
             # Vanilla Sampling with ablation study
-            total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid, totoal_tool_callings, ablation_results = \
+            total_batch_list, total_episode_rewards, total_episode_lengths, total_success, total_traj_uid, totoal_tool_callings, ablation_results, total_goal_indices = \
                 self.vanilla_multi_turn_loop(
                 gen_batch=gen_batch,
                 actor_rollout_wg=actor_rollout_wg,
@@ -811,8 +827,9 @@ class TrajectoryCollector:
             traj_uid=total_traj_uid,
             tool_callings=totoal_tool_callings,
             actor_rollout_wg=actor_rollout_wg,
-            ablation_results=ablation_results if 'ablation_results' in locals() else None,
+            ablation_results=ablation_results,
             envs=envs,
+            goal_indices=total_goal_indices,
         )
         
         return gen_batch_output
