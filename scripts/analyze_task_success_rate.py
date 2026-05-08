@@ -124,6 +124,7 @@ def main():
     parser.add_argument('--logs_dir', type=str, default='logs', help='日志文件夹路径')
     parser.add_argument('--top_n', type=int, default=10, help='显示成功率最高/最低的任务数量')
     parser.add_argument('--batch_filter', type=str, default=None, help='只统计包含特定字符串的批次 (如 "with_plan" 或 "without_plan")')
+    parser.add_argument('--export_low_success', type=str, default=None, help='导出成功率低于指定阈值的任务索引到JSON文件 (如 "0.5" 表示50%)')
     args = parser.parse_args()
     
     logs_dir = Path(args.logs_dir)
@@ -153,6 +154,26 @@ def main():
     
     task_stats = analyze_tasks(all_data)
     print_statistics(task_stats, top_n=args.top_n)
+    
+    if args.export_low_success:
+        threshold = float(args.export_low_success)
+        results = []
+        for goal_idx, stats in task_stats.items():
+            success_rate = stats['success'] / stats['total'] if stats['total'] > 0 else 0
+            if success_rate < threshold:
+                results.append({
+                    'goal_index': goal_idx,
+                    'success_rate': success_rate,
+                    'success_count': stats['success'],
+                    'total_count': stats['total'],
+                })
+        results.sort(key=lambda x: x['goal_index'])
+        
+        output_file = f'logs/low_success_tasks_{int(threshold*100)}pct.json'
+        with open(output_file, 'w', encoding='utf-8') as f:
+            json.dump(results, f, indent=2, ensure_ascii=False)
+        print(f"\n已导出成功率低于 {threshold*100}% 的任务到: {output_file}")
+        print(f"共 {len(results)} 个任务")
 
 
 if __name__ == '__main__':

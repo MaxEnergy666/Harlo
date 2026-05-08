@@ -16,6 +16,12 @@
 import ray
 import gym
 import numpy as np
+import json
+import os
+from pathlib import Path
+
+USE_LOW_SUCCESS_TASKS = True  # 是否只使用低成功率任务
+LOW_SUCCESS_TASKS_FILE = "low_success_tasks_50pct.json"  # 低成功率任务列表文件
 
 # -----------------------------------------------------------------------------
 # Ray remote worker actor -----------------------------------------------------
@@ -140,6 +146,11 @@ class WebshopMultiProcessEnv(gym.Env):
 
         if not self.is_train:
             self.goal_idxs = range(500)
+        elif USE_LOW_SUCCESS_TASKS and os.path.exists(LOW_SUCCESS_TASKS_FILE):
+            with open(LOW_SUCCESS_TASKS_FILE, 'r') as f:
+                low_success_data = json.load(f)
+            self.goal_idxs = [item['goal_index'] for item in low_success_data]
+            print(f"[WebshopMultiProcessEnv] Using low success tasks: {len(self.goal_idxs)} tasks")
         else:
             self.goal_idxs = range(500, len(goals))
             

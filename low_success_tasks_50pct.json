@@ -1,0 +1,782 @@
+[
+  {
+    "goal_index": 538,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 559,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 730,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 743,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 755,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 767,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 794,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 835,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 846,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 905,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 950,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1005,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 1076,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1086,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1090,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1162,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1201,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 1258,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1262,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1275,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1293,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 1390,
+    "success_rate": 0.2,
+    "success_count": 4,
+    "total_count": 20
+  },
+  {
+    "goal_index": 1403,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1406,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 1430,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1449,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1450,
+    "success_rate": 0.45,
+    "success_count": 9,
+    "total_count": 20
+  },
+  {
+    "goal_index": 1533,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1539,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1584,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 1603,
+    "success_rate": 0.05,
+    "success_count": 1,
+    "total_count": 20
+  },
+  {
+    "goal_index": 1676,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1794,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 1831,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1842,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1852,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 1866,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 1896,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 1948,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 2
+  },
+  {
+    "goal_index": 1981,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 2033,
+    "success_rate": 0.1875,
+    "success_count": 3,
+    "total_count": 16
+  },
+  {
+    "goal_index": 2126,
+    "success_rate": 0.15,
+    "success_count": 3,
+    "total_count": 20
+  },
+  {
+    "goal_index": 2136,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 2187,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 2269,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 2294,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 2298,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 2490,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 2531,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 2549,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 2618,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 2708,
+    "success_rate": 0.1875,
+    "success_count": 3,
+    "total_count": 16
+  },
+  {
+    "goal_index": 2833,
+    "success_rate": 0.35,
+    "success_count": 7,
+    "total_count": 20
+  },
+  {
+    "goal_index": 2876,
+    "success_rate": 0.35,
+    "success_count": 7,
+    "total_count": 20
+  },
+  {
+    "goal_index": 2939,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 2977,
+    "success_rate": 0.3125,
+    "success_count": 5,
+    "total_count": 16
+  },
+  {
+    "goal_index": 3031,
+    "success_rate": 0.1875,
+    "success_count": 3,
+    "total_count": 16
+  },
+  {
+    "goal_index": 3041,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 24
+  },
+  {
+    "goal_index": 3087,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3120,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 3134,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3260,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3272,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 3286,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 2
+  },
+  {
+    "goal_index": 3357,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3399,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 3499,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3570,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3572,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 3585,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 2
+  },
+  {
+    "goal_index": 3595,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3635,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3663,
+    "success_rate": 0.1875,
+    "success_count": 3,
+    "total_count": 16
+  },
+  {
+    "goal_index": 3678,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3689,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3741,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3759,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 3978,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 4025,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 4071,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 4109,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 4206,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 4237,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 4395,
+    "success_rate": 0.25,
+    "success_count": 5,
+    "total_count": 20
+  },
+  {
+    "goal_index": 4407,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 4548,
+    "success_rate": 0.375,
+    "success_count": 6,
+    "total_count": 16
+  },
+  {
+    "goal_index": 4567,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 4648,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 4681,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 4686,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 4714,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 2
+  },
+  {
+    "goal_index": 4729,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 4767,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 20
+  },
+  {
+    "goal_index": 4922,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 4954,
+    "success_rate": 0.0625,
+    "success_count": 1,
+    "total_count": 16
+  },
+  {
+    "goal_index": 4965,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 5034,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 5142,
+    "success_rate": 0.3125,
+    "success_count": 5,
+    "total_count": 16
+  },
+  {
+    "goal_index": 5209,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 2
+  },
+  {
+    "goal_index": 5235,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 2
+  },
+  {
+    "goal_index": 5237,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 5352,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 5551,
+    "success_rate": 0.3888888888888889,
+    "success_count": 7,
+    "total_count": 18
+  },
+  {
+    "goal_index": 5645,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 2
+  },
+  {
+    "goal_index": 5685,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 5765,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 5777,
+    "success_rate": 0.1875,
+    "success_count": 3,
+    "total_count": 16
+  },
+  {
+    "goal_index": 5806,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 5937,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 6028,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 6113,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 6240,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 6306,
+    "success_rate": 0.3125,
+    "success_count": 5,
+    "total_count": 16
+  },
+  {
+    "goal_index": 6327,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 6457,
+    "success_rate": 0.0625,
+    "success_count": 1,
+    "total_count": 16
+  },
+  {
+    "goal_index": 6469,
+    "success_rate": 0.4,
+    "success_count": 8,
+    "total_count": 20
+  },
+  {
+    "goal_index": 6478,
+    "success_rate": 0.25,
+    "success_count": 1,
+    "total_count": 4
+  },
+  {
+    "goal_index": 6504,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 6520,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 6528,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 6574,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 18
+  },
+  {
+    "goal_index": 6575,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 6578,
+    "success_rate": 0.45,
+    "success_count": 9,
+    "total_count": 20
+  },
+  {
+    "goal_index": 6582,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 6616,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 6634,
+    "success_rate": 0.4375,
+    "success_count": 7,
+    "total_count": 16
+  },
+  {
+    "goal_index": 6635,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 16
+  },
+  {
+    "goal_index": 6677,
+    "success_rate": 0.35,
+    "success_count": 7,
+    "total_count": 20
+  },
+  {
+    "goal_index": 6838,
+    "success_rate": 0.0,
+    "success_count": 0,
+    "total_count": 4
+  },
+  {
+    "goal_index": 6852,
+    "success_rate": 0.375,
+    "success_count": 6,
+    "total_count": 16
+  }
+]

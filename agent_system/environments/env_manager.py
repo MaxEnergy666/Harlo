@@ -504,6 +504,7 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
     def reset(self, kwargs) -> Dict[str, Any]:
         reset_result = self.envs.reset()
         obs, infos = reset_result[0], reset_result[1]
+        self.goal_indices = reset_result[2] if len(reset_result) > 2 else None
         self.tasks = self.extract_task(obs)
         obs = self.format_obs(obs)
         # infos = [None] * self.envs.num_envs
