@@ -23,7 +23,7 @@ python3 -m examples.data_preprocess.prepare \
     --val_data_size $val_data_size
 
 
-CUDA_VISIBLE_DEVICES=0 python3 -m verl.trainer.main_ppo \
+CUDA_VISIBLE_DEVICES=0,1 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=grpo \
     data.train_files=$HOME/data/verl-agent/text/train.parquet \
     data.val_files=$HOME/data/verl-agent/text/test.parquet \
@@ -34,7 +34,7 @@ CUDA_VISIBLE_DEVICES=0 python3 -m verl.trainer.main_ppo \
     data.filter_overlong_prompts=True \
     data.truncation='right' \
     data.return_raw_chat=True \
-    actor_rollout_ref.model.path=/root/autodl-tmp/Qwen2.5-1.5B_lora_sft_0428 \
+    actor_rollout_ref.model.path=/root/autodl-fs/Qwen2.5-1.5B_webshop_sa_lora_sft_0429 \
     actor_rollout_ref.actor.optim.lr=1e-6 \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=64 \
@@ -65,13 +65,13 @@ CUDA_VISIBLE_DEVICES=0 python3 -m verl.trainer.main_ppo \
     env.rollout.n=$group_size \
     env.resources_per_worker.num_cpus=$num_cpus_per_env_worker \
     trainer.critic_warmup=0 \
-    trainer.logger=['console','wandb'] \
+    trainer.logger=['console'] \
     trainer.project_name='verl_agent_webshop' \
-    trainer.experiment_name='grpo_qwen2.5_1.5b' \
-    trainer.n_gpus_per_node=1 \
+    trainer.experiment_name='grpo_qwen2.5_1.5b_hard' \
+    trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.save_freq=999 \
-    trainer.default_local_dir=/root/autodl-tmp/Qwen2.5-1.5B_lora_base \
+    trainer.default_local_dir=/root/autodl-tmp/Qwen2.5-1.5B_base \
     trainer.test_freq=999 \
-    trainer.total_epochs=150 \
+    trainer.total_epochs=120 \
     trainer.val_before_train=False $@

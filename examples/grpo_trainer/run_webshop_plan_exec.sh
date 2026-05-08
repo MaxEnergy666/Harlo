@@ -8,7 +8,7 @@ export OMP_NUM_THREADS=1
 export TQDM_DISABLE=1
 source /etc/network_turbo
 
-export ENABLE_CREDIT_ASSIGNMENT=True
+export ENABLE_CREDIT_ASSIGNMENT=False
 
 num_cpus_per_env_worker=0.05
 
@@ -34,7 +34,7 @@ CUDA_VISIBLE_DEVICES=0,1 python3 -m verl.trainer.main_ppo \
     data.filter_overlong_prompts=True \
     data.truncation='right' \
     data.return_raw_chat=True \
-    actor_rollout_ref.model.path=/root/autodl-fs/Qwen2.5-1.5B_webshop_plan_exec_lora_sft_0428\
+    actor_rollout_ref.model.path=/root/autodl-fs/Qwen2.5-1.5B_webshop_plan_exec_lora_sft_0428 \
     actor_rollout_ref.actor.optim.lr=1e-6 \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=64 \
@@ -68,11 +68,11 @@ CUDA_VISIBLE_DEVICES=0,1 python3 -m verl.trainer.main_ppo \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_webshop' \
-    trainer.experiment_name='grpo_qwen2.5_1.5b_plan_exec_ours' \
+    trainer.experiment_name='grpo_qwen2.5_1.5b_plan_exec_base_hard' \
     trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.save_freq=999 \
-    trainer.default_local_dir=/root/autodl-tmp/Qwen2.5-1.5B_lora_plan_exec_ours \
+    trainer.default_local_dir=/root/autodl-tmp/Qwen2.5-1.5B_plan_exec_base \
     trainer.test_freq=999 \
     trainer.total_epochs=120 \
     trainer.val_before_train=False $@
