@@ -840,15 +840,24 @@ def make_envs(config):
         return envs, val_envs
     elif "sciworld" in config.env.env_name.lower():
         from agent_system.environments.env_package.sciworld import build_sciworld_envs, sciworld_projection
-        
+
         env_kwargs = {
             'jar_path': config.env.sciworld.get('jar_path', None),
             'simplification_str': config.env.sciworld.get('simplification_str', ''),
             'env_step_limit': config.env.sciworld.get('env_step_limit', 100),
         }
-        
+
+        # 支持多任务训练：task_idx 可以是单个索引或列表
+        task_idx = config.env.sciworld.task_idx
+        if isinstance(task_idx, str) and task_idx.lower() == "all":
+            task_idx = list(range(30))  # 所有 30 个任务
+        elif isinstance(task_idx, list):
+            task_idx = task_idx  # 已经是列表
+        else:
+            task_idx = int(task_idx)  # 单个任务索引
+
         _envs = build_sciworld_envs(
-            task_idx=config.env.sciworld.task_idx,
+            task_idx=task_idx,
             seed=config.env.seed,
             env_num=config.data.train_batch_size,
             group_n=group_n,
@@ -857,7 +866,7 @@ def make_envs(config):
             env_kwargs=env_kwargs
         )
         _val_envs = build_sciworld_envs(
-            task_idx=config.env.sciworld.task_idx,
+            task_idx=task_idx,
             seed=config.env.seed + 1000,
             env_num=config.data.val_batch_size,
             group_n=1,

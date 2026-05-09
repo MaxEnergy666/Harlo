@@ -32,25 +32,47 @@ class SciworldWorker:
         
         self.env = ScienceWorldEnv("", jar_path, envStepLimit=env_step_limit)
         
-        # Get task names and select task
+        # Get task names
         task_names = self.env.get_task_names()
-        self.task_name = task_names[task_idx]
         
-        # Load task to get max variations
-        self.env.load(self.task_name, 0, "")
-        self.max_variations = self.env.get_max_variations(self.task_name)
+        # task_idx 可以是单个任务索引，也可以是任务索引列表（多任务训练）
+        if isinstance(task_idx, list):
+            self.task_indices = task_idx  # 多任务模式
+            self.task_name = None  # 将在 reset 时动态选择
+            self.max_variations = None
+        else:
+            self.task_indices = [task_idx]  # 单任务模式，统一为列表
+            self.task_name = task_names[task_idx]
+            # Load task to get max variations
+            self.env.load(self.task_name, 0, "")
+            self.max_variations = self.env.get_max_variations(self.task_name)
         
+        self.task_names = task_names
         self.simplification_str = simplification_str
         self.seed = seed
         random.seed(seed)
         
-    def reset(self, variation_idx=None):
-        """Reset the environment with a specific or random variation"""
+    def reset(self, variation_idx=None, task_idx=None):
+        """Reset the environment with a specific or random variation and task"""
+        # 如果指定了 task_idx，使用指定任务；否则从任务列表中随机选择
+        if task_idx is not None:
+            current_task_name = self.task_names[task_idx]
+        elif self.task_name is not None:
+            current_task_name = self.task_name
+        else:
+            # 多任务模式：随机选择一个任务
+            task_idx = random.choice(self.task_indices)
+            current_task_name = self.task_names[task_idx]
+        
+        # 获取该任务的最大变体数
+        self.env.load(current_task_name, 0, "")
+        max_variations = self.env.get_max_variations(current_task_name)
+        
         if variation_idx is None:
-            variation_idx = random.randint(0, self.max_variations - 1)
+            variation_idx = random.randint(0, max_variations - 1)
         
         # Load the task with specific variation
-        self.env.load(self.task_name, variation_idx, self.simplification_str)
+        self.env.load(current_task_name, variation_idx, self.simplification_str)
         
         # Reset environment
         obs, info = self.env.reset()
@@ -62,7 +84,9 @@ class SciworldWorker:
         info['admissible_commands'] = admissible_commands
         info['task_description'] = self.env.get_task_description()
         info['variation_idx'] = variation_idx
-        info['max_variations'] = self.max_variations
+        info['max_variations'] = max_variations
+        info['task_idx'] = task_idx if task_idx is not None else self.task_indices[0] if len(self.task_indices) == 1 else None
+        info['task_name'] = current_task_name
         
         return obs, info
     
@@ -80,7 +104,8 @@ class SciworldWorker:
         info['won'] = done and info['score'] >= 100
 
         # Only give reward at terminal step to avoid accumulation across steps
-        reward = (info['score'] / 10.0) if done else 0.0
+        # Only give reward=10 when fully successful (score>=100), otherwise 0
+        reward = 10.0 if done and info['score'] >= 100 else 0.0
 
         return observation, reward, done, info
     
@@ -106,7 +131,14 @@ class SciworldEnvs(gym.Env):
         if not ray.is_initialized():
             ray.init()
         
-        self.task_idx = task_idx
+        # task_idx 可以是单个任务索引，也可以是任务索引列表（多任务训练）
+        if isinstance(task_idx, list):
+            self.task_idx = task_idx
+            self.is_multi_task = True
+        else:
+            self.task_idx = task_idx
+            self.is_multi_task = False
+        
         self.env_num = env_num
         self.group_n = group_n
         self.num_processes = env_num * group_n
@@ -123,7 +155,7 @@ class SciworldEnvs(gym.Env):
         self.workers = []
         for i in range(self.num_processes):
             worker = env_worker.remote(
-                task_idx=task_idx,
+                task_idx=task_idx,  # 传递列表或单个索引
                 seed=seed + (i // self.group_n),
                 jar_path=self.jar_path,
                 simplification_str=self.simplification_str,
@@ -212,20 +244,21 @@ class SciworldEnvs(gym.Env):
             ray.kill(worker)
 
 
-def build_sciworld_envs(task_idx, seed, env_num, group_n, resources_per_worker, 
+def build_sciworld_envs(task_idx, seed, env_num, group_n, resources_per_worker,
                         is_train=True, env_kwargs=None):
     """
     Factory function to build ScienceWorld environments.
-    
+
     Args:
-        task_idx: Index of the task to run (0-29 for ScienceWorld)
+        task_idx: Index of the task to run (0-29 for ScienceWorld), or list of indices for multi-task training.
+                  Use list(range(30)) to train on all 30 tasks.
         seed: Random seed
         env_num: Number of parallel environments
         group_n: Group size for each environment
         resources_per_worker: Ray resources per worker
         is_train: Whether this is for training or evaluation
         env_kwargs: Additional environment arguments
-    
+
     Returns:
         SciworldEnvs instance
     """
