@@ -34,11 +34,6 @@ if __name__ == '__main__':
     args.local_dir = os.path.join(args.local_dir, args.mode)
 
     data_source = 'hiyouga/geometry3k'
-    """
-    **NOTE**: This is a frequently asked question.
-    We do NOT use the data in 'hiyouga/geometry3k', instead we only use it to indicate the modality and the data size.
-    See details: https://github.com/langfengQ/verl-agent?tab=readme-ov-file#2-data-preparation
-    """
 
     dataset = datasets.load_dataset(data_source)
 
@@ -66,7 +61,6 @@ if __name__ == '__main__':
                         "role": "user",
                         "content": prompt,
                     }],
-                    "raw_prompt": prompt,
                     "images": images,
                     "ability": "agent",
                     "extra_info": {
@@ -81,7 +75,6 @@ if __name__ == '__main__':
                         "role": "user",
                         "content": prompt,
                     }],
-                    "raw_prompt": prompt,
                     "ability": "agent",
                     "extra_info": {
                         'split': split,

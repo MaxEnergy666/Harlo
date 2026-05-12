@@ -1,97 +1,94 @@
-# Copyright 2025 Nanyang Technological University (NTU), Singapore
-# and the verl-agent (GiGPO) team.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-import ray
+import torch.multiprocessing as mp
 import gym
 import numpy as np
-import json
-import os
-from pathlib import Path
-
-USE_LOW_SUCCESS_TASKS = True  # 是否只使用低成功率任务
-LOW_SUCCESS_TASKS_FILE = "low_success_tasks_50pct.json"  # 低成功率任务列表文件
 
 # -----------------------------------------------------------------------------
-# Ray remote worker actor -----------------------------------------------------
+# Single worker process --------------------------------------------------------
 # -----------------------------------------------------------------------------
 
-class WebshopWorker:
-    """Ray remote actor that replaces the worker function.
-    Each actor hosts a *WebAgentTextEnv* instance.
+def _worker(remote, seed, env_kwargs):
+    """Core loop for a subprocess that hosts a *WebAgentTextEnv* instance.
+
+    Commands sent from the main process are *(cmd, data)* tuples:
+
+    - **'step'** *(str)*  → returns ``(obs, reward, done, info)`` where
+      ``info['available_actions']`` has already been populated *after* the step.
+    - **'reset'** *(int | None)* → returns ``(obs, info)`` with the same
+      ``available_actions`` field (obtained immediately after reset).
+    - **'render'** *(str)* → returns the value of ``env.render(mode)``.
+    - **'available_actions'** *(None)* → returns the list from
+      ``env.get_available_actions()``.
+    - **'close'** → terminates the subprocess.
     """
-    
-    def __init__(self, seed, env_kwargs):
-        # Lazy import avoids CUDA initialisation issues
-        import sys
-        import os
-        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), 'webshop'))
-        sys.path.append(project_root)
-        from web_agent_site.envs import WebAgentTextEnv  # noqa: WPS433 (runtime import)
-        
-        env_kwargs['seed'] = seed
-        self.env = gym.make('WebAgentTextEnv-v0', **env_kwargs)
-    
-    def step(self, action):
-        """Execute a step in the environment"""
-        obs, reward, done, info = self.env.step(action)
-        info = dict(info or {})  # make a *copy* so we can mutate safely
-        info['available_actions'] = self.env.get_available_actions()
-        info['task_score'] = reward
+    # Lazy import avoids CUDA initialisation issues under ``spawn``.
+    import sys
+    import os
+    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), 'webshop'))
+    sys.path.append(project_root)
+    from web_agent_site.envs import WebAgentTextEnv  # noqa: WPS433 (runtime import)
+    env_kwargs['seed'] = seed
+    env = gym.make('WebAgentTextEnv-v0', **env_kwargs)
 
-        # Redefine reward. We only use rule-based reward - win for 10, lose for 0.
-        if done and reward == 1.0:
-            info['won'] = True
-            reward = 10.0
-        else:
-            info['won'] = False
-            reward = 0
+    try:
+        while True:
+            cmd, data = remote.recv()
 
-        return obs, reward, done, info
-    
-    def reset(self, idx):
-        """Reset the environment with given session index"""
-        obs, info = self.env.reset(session=idx)
-        info = dict(info or {})
-        info['available_actions'] = self.env.get_available_actions()
-        info['won'] = False
-        return obs, info
-    
-    def render(self, mode_for_render):
-        """Render the environment"""
-        rendered = self.env.render(mode=mode_for_render)
-        return rendered
-    
-    def get_available_actions(self):
-        """Get available actions"""
-        return self.env.get_available_actions()
-    
-    def get_goals(self):
-        """Get environment goals"""
-        return self.env.server.goals
-    
-    def close(self):
-        """Close the environment"""
-        self.env.close()
+            # -----------------------------------------------------------------
+            # Environment interaction commands
+            # -----------------------------------------------------------------
+            if cmd == 'step':
+                action = data
+                obs, reward, done, info = env.step(action)
+                info = dict(info or {})  # make a *copy* so we can mutate safely
+                info['available_actions'] = env.get_available_actions()
+                info['task_score'] = reward
+
+                # Redefine reward. We only use rule-based reward - win for 10, lose for 0.
+                if done and reward == 1.0:
+                    info['won'] = True
+                    reward = 10.0
+                else:
+                    info['won'] = False
+                    reward = 0
+
+                remote.send((obs, reward, done, info))
+
+            elif cmd == 'reset':
+                seed_for_reset = data
+                obs, info = env.reset(seed=seed_for_reset)
+                info = dict(info or {})
+                info['available_actions'] = env.get_available_actions()
+                info['won'] = False
+                remote.send((obs, info))
+
+            elif cmd == 'render':
+                mode_for_render = data
+                rendered = env.render(mode=mode_for_render)
+                remote.send(rendered)
+
+            elif cmd == 'available_actions':
+                remote.send(env.get_available_actions())
+
+            # -----------------------------------------------------------------
+            # Book‑keeping
+            # -----------------------------------------------------------------
+            elif cmd == 'close':
+                remote.close()
+                break
+
+            else:  # pragma: no cover – helps catch typos early
+                raise NotImplementedError(f"Unknown command sent to worker: {cmd}")
+
+    finally:  # Ensure the underlying environment *always* shuts down cleanly
+        env.close()
 
 
 # -----------------------------------------------------------------------------
-# Vectorised Ray environment --------------------------------------------------
+# Vectorised multi‑process environment -----------------------------------------
 # -----------------------------------------------------------------------------
 
 class WebshopMultiProcessEnv(gym.Env):
-    """A vectorised, Ray-based wrapper around *WebAgentTextEnv*.
+    """A vectorised, multi‑process wrapper around *WebAgentTextEnv*.
 
     ``info`` dictionaries returned by :py:meth:`step` **and** :py:meth:`reset`
     automatically contain the key ``'available_actions'`` so downstream RL code
@@ -99,62 +96,41 @@ class WebshopMultiProcessEnv(gym.Env):
     """
     def __init__(
         self,
-        seed: int,
-        env_num: int,
-        group_n: int,
-        resources_per_worker: dict,
+        seed: int = 0,
+        env_num: int = 1,
+        group_n: int = 1,
         is_train: bool = True,
         env_kwargs: dict = None,
     ) -> None:
         super().__init__()
 
-        # Initialize Ray if not already initialized
-        if not ray.is_initialized():
-            ray.init()
-
         self.group_n = group_n
         self.env_num = env_num
         self.num_processes = env_num * group_n
         self.is_train = is_train
-        if not is_train: assert group_n == 1
 
         self._rng = np.random.RandomState(seed)
 
         self._env_kwargs = env_kwargs if env_kwargs is not None else {'observation_mode': 'text', 'num_products': None}
 
-        # -------------------------- Ray actors setup --------------------------
-        env_worker = ray.remote(**resources_per_worker)(WebshopWorker)
-        self._workers = []
+        # -------------------------- Multiprocessing setup --------------------
+        self._parent_remotes: list[mp.connection.Connection] = []
+        self._workers: list[mp.Process] = []
+
+        ctx = mp.get_context('spawn')
+
         for i in range(self.num_processes):
-            worker = env_worker.remote(seed + (i // self.group_n), self._env_kwargs)
+            parent_remote, child_remote = mp.Pipe()
+            worker = ctx.Process(
+                target=_worker,
+                args=(child_remote, seed + (i // self.group_n), self._env_kwargs),
+            )
+            worker.daemon = True  # auto‑kill if the main process crashes
+            worker.start()
+            child_remote.close()
+
+            self._parent_remotes.append(parent_remote)
             self._workers.append(worker)
-
-        # Get goals from the first worker
-        goals_future = self._workers[0].get_goals.remote()
-        goals = ray.get(goals_future)
-
-        # ------- original ----------#
-        # if args.num is None:
-        #     if split == 'test':
-        #         self.goal_idxs = range(500)
-        #     elif split == 'eval':
-        #         self.goal_idxs = range(500, 1500)
-        #     elif split == 'train':
-        #         self.goal_idxs = range(1500, len(self.env.server.goals))
-        # else:
-        #     self.goal_idxs = range(len(self.env.server.goals))
-
-        if not self.is_train:
-            self.goal_idxs = range(500)
-        elif USE_LOW_SUCCESS_TASKS and os.path.exists(LOW_SUCCESS_TASKS_FILE):
-            with open(LOW_SUCCESS_TASKS_FILE, 'r') as f:
-                low_success_data = json.load(f)
-            self.goal_idxs = [item['goal_index'] for item in low_success_data]
-            print(f"[WebshopMultiProcessEnv] Using low success tasks: {len(self.goal_idxs)} tasks")
-        else:
-            self.goal_idxs = range(500, len(goals))
-            
-        print(self.goal_idxs)
 
     # ------------------------------------------------------------------
     # Base API ----------------------------------------------------------
@@ -166,16 +142,12 @@ class WebshopMultiProcessEnv(gym.Env):
                 f'Expected {self.num_processes} actions, got {len(actions)}',
             )
 
-        # Send step commands to all workers
-        futures = []
-        for worker, action in zip(self._workers, actions):
-            future = worker.step.remote(action)
-            futures.append(future)
+        for remote, action in zip(self._parent_remotes, actions):
+            remote.send(('step', action))
 
-        # Collect results
-        results = ray.get(futures)
         obs_list, reward_list, done_list, info_list = [], [], [], []
-        for obs, reward, done, info in results:
+        for remote in self._parent_remotes:
+            obs, reward, done, info = remote.recv()
             obs_list.append(obs)
             reward_list.append(reward)
             done_list.append(done)
@@ -183,38 +155,24 @@ class WebshopMultiProcessEnv(gym.Env):
 
         return obs_list, reward_list, done_list, info_list
 
-    def reset(self, fixed_indices=None):
-        """
-        Reset the environment.
-        
-        Args:
-            fixed_indices: Optional list of goal indices to use. If provided, 
-                          these indices will be used instead of random selection.
-                          Used for ablation study to ensure same tasks across rollouts.
-        """
-        if fixed_indices is not None:
-            # Use provided fixed indices (for ablation study)
-            idx = fixed_indices
-            print(f"[WebshopMultiProcessEnv] Using fixed goal indices: {idx}")
+    def reset(self):
+        if self.is_train:
+            base_seeds = self._rng.randint(0, 2 ** 16, size=self.env_num)
         else:
-            # Randomly select goal indices
-            idx = self._rng.choice(self.goal_idxs, size=self.env_num, replace=False)
-            idx = np.repeat(idx, self.group_n).tolist()
+            base_seeds = self._rng.randint(2 ** 16, 2 ** 32, size=self.env_num)
 
-        # Send reset commands to all workers
-        futures = []
-        for worker, i in zip(self._workers, idx):
-            future = worker.reset.remote(i)
-            futures.append(future)
+        seeds = np.repeat(base_seeds, self.group_n).tolist()
 
-        # Collect results
-        results = ray.get(futures)
+        for remote, seed in zip(self._parent_remotes, seeds):
+            remote.send(('reset', seed))
+
         obs_list, info_list = [], []
-        for obs, info in results:
+        for remote in self._parent_remotes:
+            obs, info = remote.recv()
             obs_list.append(obs)
             info_list.append(info)
 
-        return obs_list, info_list, idx
+        return obs_list, info_list
 
     # ------------------------------------------------------------------
     # Convenience helpers ----------------------------------------------
@@ -222,15 +180,12 @@ class WebshopMultiProcessEnv(gym.Env):
 
     def render(self, mode: str = 'text', env_idx: int = None):
         if env_idx is not None:
-            future = self._workers[env_idx].render.remote(mode)
-            return ray.get(future)
+            self._parent_remotes[env_idx].send(('render', mode))
+            return self._parent_remotes[env_idx].recv()
 
-        futures = []
-        for worker in self._workers:
-            future = worker.render.remote(mode)
-            futures.append(future)
-        
-        return ray.get(futures)
+        for remote in self._parent_remotes:
+            remote.send(('render', mode))
+        return [remote.recv() for remote in self._parent_remotes]
 
     # ------------------------------------------------------------------
     # Clean‑up ----------------------------------------------------------
@@ -240,19 +195,10 @@ class WebshopMultiProcessEnv(gym.Env):
         if getattr(self, '_closed', False):
             return
 
-        # Close all workers and kill Ray actors
-        close_futures = []
+        for remote in self._parent_remotes:
+            remote.send(('close', None))
         for worker in self._workers:
-            future = worker.close.remote()
-            close_futures.append(future)
-        
-        # Wait for all workers to close
-        ray.get(close_futures)
-        
-        # Kill all Ray actors
-        for worker in self._workers:
-            ray.kill(worker)
-            
+            worker.join()
         self._closed = True
 
     def __del__(self):  # noqa: D401
@@ -264,10 +210,9 @@ class WebshopMultiProcessEnv(gym.Env):
 # -----------------------------------------------------------------------------
 
 def build_webshop_envs(
-    seed: int,
-    env_num: int,
-    group_n: int,
-    resources_per_worker: dict,
+    seed: int = 0,
+    env_num: int = 1,
+    group_n: int = 1,
     is_train: bool = True,
     env_kwargs: dict = None,
 ):
@@ -276,7 +221,7 @@ def build_webshop_envs(
         seed=seed,
         env_num=env_num,
         group_n=group_n,
-        resources_per_worker=resources_per_worker,
         is_train=is_train,
         env_kwargs=env_kwargs,
     )
+

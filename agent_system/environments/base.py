@@ -1,18 +1,3 @@
-# Copyright 2025 Nanyang Technological University (NTU), Singapore
-# and the verl-agent (GiGPO) team.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
 from typing import List, Tuple, Dict, Union, Any
 import torch
 import numpy as np
@@ -32,25 +17,23 @@ def to_numpy(data):
     return data
 
 class EnvironmentManagerBase:
-    def __init__(self, envs, projection_f, config):
+    def __init__(self, envs, projection_f, env_name=None):
         """
         Initialize the environment manager.
         
         Parameters:
         - envs: The environment instance, usually a vectorized environment containing multiple sub-environments.
         - projection_f: A function that maps text actions to environment actions.
-        - config: Configuration object.
+        - env_name (str): The name of the environment.
         """
         self.envs = envs
         self.projection_f = projection_f
-        self.config = config
+        self.env_name = env_name
 
-    def reset(self, kwargs) -> Dict[str, Any]:
+    def reset(self) -> Dict[str, Any]:
         """
         Reset all environments and return the initial observations.
-        Parameters:
-        - kwargs (Dict): Additional keyword arguments for resetting the environment.
-
+        
         Returns:
         - next_observations (Dict):
           - 'text' (None or List[str]): The textual observation.
@@ -149,7 +132,7 @@ class EnvironmentManagerBase:
         - image (np.ndarray or torch.Tensor): The image to save.
         - path (str): The path to save the image.
         """
-        path = os.path.join(os.path.dirname(__file__), os.path.join("images", self.config.env.env_name))
+        path = os.path.join(os.path.dirname(__file__), os.path.join("images", self.env_name))
         if not os.path.exists(path):
             os.makedirs(path)
         path = os.path.join(path, f"step{step}.png")

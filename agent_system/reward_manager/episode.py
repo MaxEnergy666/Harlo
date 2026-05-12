@@ -1,18 +1,3 @@
-# Copyright 2025 Nanyang Technological University (NTU), Singapore
-# and the verl-agent (GiGPO) team.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
 from verl import DataProto
 import torch
 import numpy as np
@@ -21,21 +6,54 @@ class EpisodeRewardManager:
     """The reward manager.
     """
 
-    def __init__(self, tokenizer, num_examine, normalize_by_length=False, discount_gamma=1.0) -> None:
+    def __init__(self, tokenizer, num_examine, normalize_by_length=False) -> None:
         self.tokenizer = tokenizer
         self.num_examine = num_examine  # the number of batches of decoded responses to print to the console
         self.normalize_by_length = normalize_by_length
-        self.discount_gamma = discount_gamma  # discount factor for episode length, < 1.0 encourages shorter trajectories
 
-    def __call__(self, data: DataProto, return_dict=False):
+    def verify(self, data):
+        scores = []
+        for i in range(len(data)):
+            data_item = data[i]  # DataProtoItem
+
+            prompt_ids = data_item.batch['prompts']
+
+            prompt_length = prompt_ids.shape[-1]
+
+            valid_prompt_length = data_item.batch['attention_mask'][:prompt_length].sum()
+            valid_prompt_ids = prompt_ids[-valid_prompt_length:]
+
+            response_ids = data_item.batch['responses']
+            valid_response_length = data_item.batch['attention_mask'][prompt_length:].sum()
+            valid_response_ids = response_ids[:valid_response_length]
+
+            # decode
+            prompt_str = self.tokenizer.decode(valid_prompt_ids)
+            response_str = self.tokenizer.decode(valid_response_ids)
+
+            # ground_truth = data_item.non_tensor_batch['reward_model']['ground_truth']
+
+            data_source = data_item.non_tensor_batch['data_source']
+
+            extra_info = data_item.non_tensor_batch.get('extra_info', None)
+
+            episode_rewards = data_item.non_tensor_batch['episode_rewards']
+            episode_lengths = data_item.non_tensor_batch['episode_lengths']
+            if self.normalize_by_length:
+                score = episode_rewards / episode_lengths
+            else:
+                score = episode_rewards
+
+            scores.append(score)
+        data.batch['acc'] = torch.tensor(scores, dtype=torch.float32, device=prompt_ids.device)
+        return scores
+
+    def __call__(self, data: DataProto):
         """We will expand this function gradually based on the available datasets"""
 
         # If there is rm score, we directly return rm score. Otherwise, we compute via rm_score_fn
-        if "rm_scores" in data.batch.keys():
-            if return_dict:
-                return {"reward_tensor": data.batch["rm_scores"]}
-            else:
-                return data.batch["rm_scores"]
+        if 'rm_scores' in data.batch.keys():
+            return data.batch['rm_scores']
 
         reward_tensor = torch.zeros_like(data.batch['responses'], dtype=torch.float32)
 
@@ -77,12 +95,6 @@ class EpisodeRewardManager:
                 score = episode_rewards / episode_lengths
             else:
                 score = episode_rewards
-
-            # Apply discount factor to encourage shorter episodes
-            # gamma < 1.0 will penalize longer trajectories
-            if self.discount_gamma < 1.0 and episode_lengths > 0:
-                score = score * (self.discount_gamma ** (episode_lengths - 1))
-
             reward_tensor[i, valid_response_length - 1] = torch.tensor(score, dtype=torch.float32, device=prompt_ids.device)
 
             if data_source not in already_print_data_sources:
@@ -90,14 +102,8 @@ class EpisodeRewardManager:
 
             if already_print_data_sources[data_source] < self.num_examine and np.random.random() < 0.1:
                 already_print_data_sources[data_source] += 1
-                print(f"[{data_source}][prompt]", prompt_str)
-                print(f"[{data_source}][response]", response_str)
-                print(f"[{data_source}][score]", score)
+                print("[prompt]", prompt_str)
+                print("[response]", response_str)
+                print("[score]", score)
 
-        if return_dict:
-            return {
-                "reward_tensor": reward_tensor,
-                "reward_extra_info": {},
-            }
-        else:
-            return reward_tensor
+        return reward_tensor

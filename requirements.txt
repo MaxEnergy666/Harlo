@@ -9,17 +9,13 @@ liger-kernel
 numpy
 pandas
 peft
-pyarrow>=19.0.0
+pyarrow>=15.0.0
 pybind11
 pylatexenc
-pre-commit
+pylint==3.3.6
 ray[default]
 tensordict<=0.6.2
 torchdata
-transformers==4.51.1
-# vllm==0.8.4
+transformers
+vllm==0.8.2
 wandb
-packaging>=20.0
-uvicorn
-fastapi
-qwen-vl-utils[decord]

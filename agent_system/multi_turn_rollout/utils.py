@@ -1,18 +1,3 @@
-# Copyright 2025 Nanyang Technological University (NTU), Singapore
-# and the verl-agent (GiGPO) team.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
 import torch
 import numpy as np
 import random
@@ -83,26 +68,17 @@ def process_image(image, max_pixels: int = 2048 * 2048, min_pixels: int = 256 * 
     return image
 
 
-def adjust_batch(config, data: DataProto, mode="copy") -> DataProto:
-    world_size = config.trainer.n_gpus_per_node * config.trainer.nnodes
-    size_divisor_rollout = config.actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu * world_size
-    if config.algorithm.use_kl_in_reward or config.actor_rollout_ref.actor.use_kl_loss:
-        size_divisor_ref = config.actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu * world_size
-    else:
-        size_divisor_ref = size_divisor_rollout
-    if "multi_modal_inputs" in data.non_tensor_batch:
-        size_divisor_actor = config.actor_rollout_ref.actor.ppo_mini_batch_size
-    else:
-        size_divisor_actor = config.actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu * world_size
+def adjust_batch(config, data: DataProto) -> DataProto:
+    size_divisor_ref = config.actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu * config.trainer.n_gpus_per_node
+    size_divisor_rollout = config.actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu * config.trainer.n_gpus_per_node
+    size_divisor_actor = config.actor_rollout_ref.actor.ppo_mini_batch_size
     size_divisor = np.lcm.reduce(np.array([size_divisor_ref, size_divisor_rollout, size_divisor_actor])).item()
 
     # check if the batch size is divisible by the dp size, if not, delete the last few samples to make it divisible
     bs = len(data)
-    remainder = bs % size_divisor
-    if remainder == 0:
-        return data
-    
-    if mode == "delete":
+    if bs % size_divisor != 0:
+        remainder = bs % size_divisor
+        
         # Generate indices to remove, rather than indices to keep
         remove_indices = np.random.choice(bs, remainder, replace=False)
         # Sort remove_indices to maintain stability when deleting
@@ -118,15 +94,8 @@ def adjust_batch(config, data: DataProto, mode="copy") -> DataProto:
         non_tensor_data = {key: val[keep_mask] for key, val in data.non_tensor_batch.items()}
         adjusted_batch = DataProto(batch=tensor_data, non_tensor_batch=non_tensor_data, meta_info=data.meta_info)
         del data
-    elif mode == "copy":
-        to_add = size_divisor - remainder
-        # Use replace=True to allow sampling more than population when to_add > bs
-        dup_indices = np.random.choice(bs, to_add, replace=True)
-        dup_proto = data.select_idxs(dup_indices)
-
-        adjusted_batch = DataProto.concat([data, dup_proto])
     else:
-        raise ValueError(f"Unsupported mode: {mode}")
+        adjusted_batch = data
 
     return adjusted_batch
 
@@ -136,7 +105,6 @@ def filter_group_data(batch_list : List[Dict],
                         episode_lengths: np.ndarray,
                         success: Dict[str, np.ndarray],
                         traj_uid: np.ndarray,
-                        tool_callings: np.ndarray,
                         config,
                         last_try: bool = False,
                         ):
@@ -146,7 +114,7 @@ def filter_group_data(batch_list : List[Dict],
     Adopted from DAPO (https://arxiv.org/abs/2503.14476)
     """
     if last_try:
-        return batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings
+        return batch_list, episode_rewards, episode_lengths, success, traj_uid
     
     batch_size = config.data.train_batch_size
     group_n = config.env.rollout.n
@@ -169,7 +137,7 @@ def filter_group_data(batch_list : List[Dict],
             # If so, keep the entire group, otherwise, remove it
             keep_indices = np.concatenate((keep_indices, group_indices))
     
-    # Filter the batch_list, episode_rewards, episode_lengths, success, and tool_callings based on the keep_indices
+    # Filter the batch_list, episode_rewards, episode_lengths, and success based on the keep_indices
     success = {
         key: value[keep_indices]
         for key, value in success.items()
@@ -180,7 +148,6 @@ def filter_group_data(batch_list : List[Dict],
     episode_lengths = episode_lengths[keep_indices]
     # success = {key: value[keep_indices] for key, value in success.items()}
     traj_uid = traj_uid[keep_indices]
-    tool_callings = tool_callings[keep_indices]
 
-    return batch_list, episode_rewards, episode_lengths, success, traj_uid, tool_callings
+    return batch_list, episode_rewards, episode_lengths, success, traj_uid
 
