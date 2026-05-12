@@ -1,0 +1,65 @@
+# ALFWorld 逆动力学模型训练配置
+# 用于训练 π²₀(a | s, s') - 给定当前状态和下一状态，预测执行的动作
+
+data:
+  train_batch_size: 64
+  micro_batch_size: null
+  micro_batch_size_per_gpu: 2  # 根据GPU显存调整
+  train_files: ~/data/alfworld_inverse_dynamics/train.parquet
+  val_files: ~/data/alfworld_inverse_dynamics/val.parquet
+  # 逆动力学数据格式：prompt包含状态信息，response是动作
+  prompt_key: prompt
+  response_key: response
+  prompt_dict_keys: null
+  response_dict_keys: null
+  # Multi-turn settings (不使用多轮对话)
+  multiturn:
+    enable: false
+    messages_key: messages
+  max_length: 2048  # ALFWorld的状态描述可能较长
+  truncation: right  # 超长时截断右侧
+  balance_dp_token: False
+  chat_template: null
+  custom_cls:
+    path: null
+    name: null
+  use_shm: False
+
+model:
+  partial_pretrain: Qwen/Qwen2.5-1.5B-Instruct  # 替换为你的模型路径
+  use_shm: False
+  fsdp_config:
+    wrap_policy:
+      min_num_params: 0
+    cpu_offload: False
+    offload_params: False
+  external_lib: null
+  enable_gradient_checkpointing: True  # 开启以节省显存
+  trust_remote_code: False
+  lora_rank: 32  # 使用LoRA减少显存，设为0则全量微调
+  lora_alpha: 64  # LoRA scaling factor
+  target_modules: all-linear  # Target modules for LoRA adaptation
+  use_liger: False
+  strategy: fsdp2
+
+optim:
+  lr: 1e-5
+  betas: [0.9, 0.95]
+  weight_decay: 0.01
+  warmup_steps_ratio: 0.1
+  clip_grad: 1.0
+  lr_scheduler: cosine
+
+ulysses_sequence_parallel_size: 1
+use_remove_padding: False
+
+trainer:
+  default_local_dir: ./checkpoints/inverse_dynamics
+  default_hdfs_dir: null
+  resume_path: null
+  project_name: alfworld-inverse-dynamics
+  experiment_name: qwen2.5-1.5b
+  total_epochs: 3
+  total_training_steps: null
+  logger: ['console', 'wandb']  # 使用wandb记录完整训练日志
+  seed: 42

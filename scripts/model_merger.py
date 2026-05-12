@@ -17,11 +17,10 @@ This script is used to merge huggingface model and test verl checkpoints from FS
 
 To merge FSDP checkpoints:
 ```sh
-export PYTHONPATH="/root/EXPERIMENT.TA.Webshop:$PYTHONPATH"
 python scripts/model_merger.py merge \
     --backend fsdp \
-    --local_dir /root/autodl-tmp/Qwen2.5-1.5B_sciworld_cold_start_0509__2/global_step_25/actor \
-    --target_dir /root/autodl-fs/Qwen2.5-1.5B_sciworld_cold_start_0510
+    --local_dir checkpoints/verl_fsdp_gsm8k_examples/qwen2_5_0b5_fsdp_saveload/global_step_1/actor \
+    --target_dir /path/to/merged_hf_model
 ```
 
 To merge Megatron checkpoints:

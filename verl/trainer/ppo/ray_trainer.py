@@ -20,16 +20,22 @@ This trainer supports model-agonistic model initialization with huggingface
 
 import json
 import os
+import pickle
+import random
 import uuid
 from collections import defaultdict
+
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from pprint import pprint
-from typing import Dict, Optional, Type
+from typing import Any, Dict, List, Optional, Type
 
 import numpy as np
+from agent_system.environments.prompts.alfworld import INVERSE_DYNAMICS_TEMPLATE
+from agent_system.environments.prompts.babyai import INVERSE_DYNAMICS_PROMPT as BABYAI_INVERSE_DYNAMICS_PROMPT
+from agent_system.environments.prompts.webshop import WEBSHOP_INVERSE_DYNAMICS_TEMPLATE
 import ray
 import torch
 from codetiming import Timer
@@ -63,6 +69,9 @@ from verl.workers.rollout.async_server import AsyncLLMServerManager
 from gigpo import core_gigpo
 
 from agent_system.multi_turn_rollout import TrajectoryCollector, adjust_batch
+from agent_system.multi_turn_rollout.logger_utils import setup_level_logger
+from cold_start.collect_alfworld_trajectories import collect_alfworld_trajectories
+import logging
 
 WorkerType = Type[Worker]
 
@@ -79,6 +88,7 @@ class Role(Enum):
     RefPolicy = 4
     RewardModel = 5
     ActorRolloutRef = 6
+    InverseDynamics = 7  # 仅在 use_separate_model=True 时使用
 
 
 class AdvantageEstimator(str, Enum):
@@ -94,7 +104,6 @@ class AdvantageEstimator(str, Enum):
     RLOO = "rloo"
     GRPO_PASSK = "grpo_passk"
     GiGPO = 'gigpo'
-    GRPO_PLANNER_EXECUTOR = 'grpo_planner_executor'
 
 
 @dataclass
@@ -242,7 +251,7 @@ def compute_response_mask(data: DataProto):
     return attention_mask[:, -response_length:]
 
 
-def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, num_repeat=1, multi_turn=False, norm_adv_by_std_in_grpo=True, step_advantage_w=1.0, gigpo_mode="mean_std_norm", gigpo_enable_similarity=False, gigpo_similarity_thresh=0.95, **kwargs):
+def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, num_repeat=1, multi_turn=False, norm_adv_by_std_in_grpo=True, step_advantage_w=1.0, gigpo_mode="mean_std_norm", gigpo_enable_similarity=False, gigpo_similarity_thresh=0.95, gigpo_format_reward_weight=0.1, gigpo_prediction_reward_weight=0.2, **kwargs):
     """Compute advantage estimates for policy optimization.
 
     This function computes advantage estimates using various estimators like GAE, GRPO, REINFORCE++, etc.
@@ -265,6 +274,9 @@ def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, num_re
         data.batch["response_mask"] = compute_response_mask(data)
     # prepare response group
     # TODO: add other ways to estimate advantages
+
+    env_name=kwargs.get("env_name", "alfworld")
+
     if adv_estimator == AdvantageEstimator.GAE:
         advantages, returns = core_algos.compute_gae_advantage_return(
             token_level_rewards=data.batch["token_level_rewards"],
@@ -296,6 +308,17 @@ def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, num_re
             traj_index=data.non_tensor_batch['traj_uid'],
             norm_adv_by_std_in_grpo=norm_adv_by_std_in_grpo,
         )
+        
+        # 如果存在逆动力学权重，将其乘到优势上，形成加权优势
+        if "inv_dyn_step_weight" in data.non_tensor_batch and kwargs.get("use_inverse_weight", False):
+            inv_dyn_weight = data.non_tensor_batch["inv_dyn_step_weight"]
+            # 转换为 tensor 并移到 advantages 的设备上
+            weight_tensor = torch.as_tensor(inv_dyn_weight, dtype=torch.float32, device=advantages.device)
+            # reshape 为 (batch_size, 1) 以便广播到 (batch_size, response_length)
+            weight_tensor = weight_tensor.unsqueeze(1)
+            # 将权重乘到优势上
+            advantages = advantages * weight_tensor
+        
         data.batch["advantages"] = advantages
         data.batch["returns"] = returns
     elif adv_estimator == AdvantageEstimator.GRPO_PASSK:
@@ -344,7 +367,40 @@ def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, num_re
         data.batch["advantages"] = advantages
         data.batch["returns"] = returns
     elif adv_estimator == AdvantageEstimator.GiGPO:
-        advantages, returns = core_gigpo.compute_gigpo_outcome_advantage(
+        # 获取额外的奖励数据（如果存在）
+        format_reward_flags = data.non_tensor_batch.get('format_reward_flags', None)
+        prediction_rewards = data.non_tensor_batch.get('prediction_rewards', None)
+        task_progress_rewards = data.non_tensor_batch.get('task_progress_rewards', None)
+        current_states = data.non_tensor_batch.get('current_state', None)
+        curent_state_anchor = None
+        print(f"[adv] 环境名 env_name={env_name}")
+        if "alfworld" in env_name and current_states is not None:
+            curent_state_anchor = np.array([json.dumps({
+                        "current_position": current_states[i].get('current_position', {}),
+                        "item_in_hand": current_states[i].get('item_in_hand', {})
+                    })  for i in range(len(current_states))], dtype=object)
+        elif "babyai" in env_name and current_states is not None:
+            curent_state_anchor = np.array([json.dumps({
+                        "agent_state": current_states[i].get('agent_state', {}),
+                        "front_cell": current_states[i].get('front_cell', {})
+                    })  for i in range(len(current_states))], dtype=object)
+        elif "webshop" in env_name and current_states is not None:
+            # Webshop 的 current_state 是 dict（由 rollout_loop 写入），这里直接序列化用于 step-level grouping
+            # 去掉 query 字段以避免过度分片，query 只是用户搜索词不影响状态转移
+            curent_state_anchor = np.array(
+                [
+                    json.dumps(
+                        {k: v for k, v in current_states[i].items() if k != 'query'},
+                        ensure_ascii=False
+                    )
+                    if isinstance(current_states[i], dict)
+                    else str(current_states[i])
+                    for i in range(len(current_states))
+                ],
+                dtype=object,
+            )
+
+        advantages, returns, additional_advantages, step_group_uids, step_advantages = core_gigpo.compute_gigpo_outcome_advantage(
             token_level_rewards=data.batch['token_level_rewards'], # for episode group reward computing
             step_rewards=data.batch['step_rewards'], # for step group reward computing
             response_mask=data.batch['response_mask'],
@@ -355,26 +411,20 @@ def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, num_re
             mode=gigpo_mode,
             enable_similarity=gigpo_enable_similarity,
             similarity_thresh=gigpo_similarity_thresh,
+            format_reward_flags=format_reward_flags,
+            prediction_rewards=prediction_rewards,
+            task_progress_rewards=task_progress_rewards,
+            curent_state_anchor=curent_state_anchor,
+            additional_reward_w=1.0,  # 可以后续从配置中读取
+            format_reward_weight=gigpo_format_reward_weight,
+            prediction_reward_weight=gigpo_prediction_reward_weight,
             )
         data.batch['advantages'] = advantages
         data.batch['returns'] = returns
-    elif adv_estimator == AdvantageEstimator.GRPO_PLANNER_EXECUTOR:
-        # Check if agent_type information is available
-        if 'agent_type' not in data.non_tensor_batch:
-            raise ValueError("GRPO_PLANNER_EXECUTOR requires agent_type information in data")
-        
-        advantages, returns = core_algos.compute_grpo_planner_executor_outcome_advantage(
-            token_level_rewards=data.batch['token_level_rewards'],
-            response_mask=data.batch['response_mask'],
-            agent_types=data.non_tensor_batch['agent_type'],
-            index=data.non_tensor_batch['uid'],
-            traj_index=data.non_tensor_batch['traj_uid'],
-            norm_adv_by_std_in_grpo=norm_adv_by_std_in_grpo,
-            planner_weight=kwargs.get('planner_weight', 1.0),
-            executor_weight=kwargs.get('executor_weight', 1.0),
-        )
-        data.batch['advantages'] = advantages
-        data.batch['returns'] = returns
+        data.batch['additional_advantages'] = additional_advantages
+        data.batch['step_advantages'] = step_advantages  # 存储 step_advantages 以便导出到 Excel
+        # 存储 step_group_uids 到 non_tensor_batch 中，以便后续导出到 Excel
+        data.non_tensor_batch['step_group_uids'] = step_group_uids
     else:
         raise NotImplementedError
     return data
@@ -452,13 +502,97 @@ class RayPPOTrainer:
         self.device_name = device_name
         self.validation_generations_logger = ValidationGenerationsLogger()
 
+        # 初始化日志记录器
+        log_dir = './logs'
+        console_level = logging.INFO
+        enable_console = True
+        
+        # 尝试从config中获取日志配置
+        if hasattr(config, 'log'):
+            log_config = config.log
+            if hasattr(log_config, 'dir'):
+                log_dir = log_config.dir
+            if hasattr(log_config, 'console_level'):
+                console_level_str = str(log_config.console_level).upper()
+                console_level = getattr(logging, console_level_str, logging.INFO)
+            if hasattr(log_config, 'enable_console'):
+                enable_console = bool(log_config.enable_console)
+        elif hasattr(config, '__dict__'):
+            log_dict = config.__dict__.get('log', {})
+            if isinstance(log_dict, dict):
+                log_dir = log_dict.get('dir', './logs')
+                console_level_str = str(log_dict.get('console_level', 'INFO')).upper()
+                console_level = getattr(logging, console_level_str, logging.INFO)
+                enable_console = log_dict.get('enable_console', True)
+        
+        self.logger = setup_level_logger(
+            logger_name='RayPPOTrainer',
+            log_dir=log_dir,
+            console_level=console_level,
+            enable_console=enable_console
+        )
+
         # if ref_in_actor is True, the reference policy will be actor without lora applied
         self.ref_in_actor = config.actor_rollout_ref.model.get('lora_rank', 0) > 0
+
+        # state prediction enable flag
+        self.state_prediction_enable = config.algorithm.get("state_prediction_enable", False)
 
         # define in-reward KL control
         # kl loss control currently not suppoorted
         if config.algorithm.use_kl_in_reward:
             self.kl_ctrl_in_reward = core_algos.get_kl_controller(config.algorithm.kl_ctrl)
+
+        # use inverse dynamics flag
+        self.use_inverse_dynamics = config.algorithm.get("use_inverse_dynamics", False)
+        inverse_dynamics_config = config.get("inverse_dynamics", {})
+        self.use_separate_inverse_dynamics = inverse_dynamics_config.get("use_separate_model", False)
+        self.use_constrained_decoding = inverse_dynamics_config.get("use_constrained_decoding", False)
+        self.use_inverse_weight = inverse_dynamics_config.get("use_inverse_weight", False)
+        self.use_cold_start = inverse_dynamics_config.get("use_cold_start", False)
+
+        # SFT训练配置（用于逆动力学模型阶段性更新）
+        sft_config = config.algorithm.get("sft", {})
+        self.sft_enable = sft_config.get("enable", True)
+        self.sft_update_freq = sft_config.get("update_freq", 1)
+        self.sft_mini_batch_size = sft_config.get("mini_batch_size", 64)
+        self.sft_micro_batch_size = sft_config.get("micro_batch_size", 8)
+        self.sft_num_epochs = sft_config.get("num_epochs", 1)
+        self.sft_data_cache_path = sft_config.get("data_cache_path", None)
+        self.sft_reset_after_update = sft_config.get("reset_after_update", False)
+        # SFT buffer 配置
+        self.sft_buffer_max_size = sft_config.get("buffer_max_size", 100000)  # buffer 最大容量
+        self.sft_buffer_sample_size = sft_config.get("buffer_sample_size", 1000)  # 每次SFT更新时从buffer中采样的数量
+        self.sft_buffer_eviction_policy = sft_config.get("buffer_eviction_policy", "random")  # buffer 淘汰策略: "fifo" 或 "random"
+        self.logger.info(f"[SFT] SFT buffer eviction policy: {self.sft_buffer_eviction_policy}")
+        # SFT 验证配置
+        self.sft_val_split_ratio = sft_config.get("val_split_ratio", 0.2)  # 验证集比例，默认20%
+        self.logger.info(f"[SFT] SFT validation split ratio: {self.sft_val_split_ratio}")
+        # 初始化 SFT buffer（存储轨迹数据字典列表）
+        self.sft_buffer = []
+        
+        # 调试配置（用于跳过耗时的轨迹收集）
+        debug_config = config.algorithm.get("debug", {})
+        self.debug_gen_batch_cache_enable = debug_config.get("gen_batch_cache_enable", False)
+        self.debug_gen_batch_cache_path = debug_config.get("gen_batch_cache_path", None) or "/root/autodl-tmp/liuxc/Verl-agent-Reverse/data-generation/gen_batch.pkl"
+        # 阶段性导出 gen_batch_output 到 Excel 的频率（<=0 表示关闭）
+        _excel_freq = debug_config.get("export_gen_batch_excel_freq", 15)
+        try:
+            self.debug_export_gen_batch_excel_freq = int(_excel_freq) if _excel_freq is not None else 0
+        except Exception:
+            # 兜底：配置不合法时使用默认值 15
+            self.debug_export_gen_batch_excel_freq = 15
+        
+        # 如果复用Actor，则通过Actor访问；如果独立，则通过独立Worker访问
+        if self.use_inverse_dynamics:
+            if self.use_separate_inverse_dynamics:
+                self.use_inverse_dynamics_worker = Role.InverseDynamics in role_worker_mapping
+            else:
+                # 复用Actor，检查Actor是否支持逆动力学
+                self.use_inverse_dynamics_worker = False
+                # 逆动力学功能将通过actor_rollout_wg访问
+        else:
+            self.use_inverse_dynamics_worker = False
 
         if self.config.algorithm.adv_estimator == AdvantageEstimator.GAE:
             self.use_critic = True
@@ -469,8 +603,7 @@ class RayPPOTrainer:
             AdvantageEstimator.REMAX,
             AdvantageEstimator.RLOO,
             AdvantageEstimator.REINFORCE_PLUS_PLUS_BASELINE,
-            AdvantageEstimator.GiGPO,
-            AdvantageEstimator.GRPO_PLANNER_EXECUTOR,
+            AdvantageEstimator.GiGPO
         ]:
             self.use_critic = False
         else:
@@ -560,7 +693,7 @@ class RayPPOTrainer:
         ], f"Invalid loss_agg_mode: {config.actor_rollout_ref.actor.loss_agg_mode}"
 
         if config.algorithm.use_kl_in_reward and config.actor_rollout_ref.actor.use_kl_loss:
-            print("NOTICE: You have both enabled in-reward kl and kl loss.")
+            self.logger.warning("You have both enabled in-reward kl and kl loss.")
 
         # critic
         if self.use_critic and not config.critic.use_dynamic_bsz:
@@ -579,7 +712,7 @@ class RayPPOTrainer:
                 assert config.critic.model.use_remove_padding, "When using sequence parallelism for critic, you must enable `use_remove_padding`."
 
         if config.data.get("val_batch_size", None) is not None:
-            print("WARNING: val_batch_size is deprecated." + " Validation datasets are sent to inference engines as a whole batch," + " which will schedule the memory themselves.")
+            self.logger.warning("val_batch_size is deprecated. Validation datasets are sent to inference engines as a whole batch, which will schedule the memory themselves.")
 
         # check eval config
         if config.actor_rollout_ref.rollout.val_kwargs.do_sample:
@@ -590,7 +723,7 @@ class RayPPOTrainer:
             assert config.actor_rollout_ref.rollout.multi_turn.tool_config_path is not None, "tool_config_path must be set when enabling multi_turn with tool, due to no role-playing support"
             assert config.algorithm.adv_estimator in [AdvantageEstimator.GRPO], "only GRPO is tested for multi-turn with tool"
 
-        print("[validate_config] All configuration checks passed successfully!")
+        self.logger.info("[validate_config] All configuration checks passed successfully!")
 
     def _create_dataloader(self, train_dataset, val_dataset, collate_fn, train_sampler):
         """
@@ -637,7 +770,7 @@ class RayPPOTrainer:
         assert len(self.train_dataloader) >= 1, "Train dataloader is empty!"
         assert len(self.val_dataloader) >= 1, "Validation dataloader is empty!"
 
-        print(f"Size of train dataloader: {len(self.train_dataloader)}, Size of val dataloader: {len(self.val_dataloader)}")
+        self.logger.info(f"Size of train dataloader: {len(self.train_dataloader)}, Size of val dataloader: {len(self.val_dataloader)}")
 
         total_training_steps = len(self.train_dataloader) * self.config.trainer.total_epochs
 
@@ -645,7 +778,7 @@ class RayPPOTrainer:
             total_training_steps = self.config.trainer.total_training_steps
 
         self.total_training_steps = total_training_steps
-        print(f"Total training steps: {self.total_training_steps}")
+        self.logger.info(f"Total training steps: {self.total_training_steps}")
 
         try:
             OmegaConf.set_struct(self.config, True)
@@ -655,7 +788,7 @@ class RayPPOTrainer:
                 if OmegaConf.select(self.config, "critic.optim"):
                     self.config.critic.optim.total_training_steps = total_training_steps
         except Exception as e:
-            print(f"Warning: Could not set total_training_steps in config. Structure missing? Error: {e}")
+            self.logger.warning(f"Could not set total_training_steps in config. Structure missing? Error: {e}")
 
     def _dump_generations(self, inputs, outputs, scores, reward_extra_infos_dict, dump_path):
         """Dump rollout/validation samples as JSONL."""
@@ -679,7 +812,7 @@ class RayPPOTrainer:
                 entry = {k: v[i] for k, v in base_data.items()}
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
-        print(f"Dumped generations to {filename}")
+        self.logger.info(f"Dumped generations to {filename}")
 
     def _maybe_log_val_generations(self, inputs, outputs, scores):
         """Log a table of validation samples to the configured logger (wandb or swanlab)"""
@@ -755,7 +888,7 @@ class RayPPOTrainer:
                 "do_sample": self.config.actor_rollout_ref.rollout.val_kwargs.do_sample,
                 "validate": True,
             }
-            print(f"test_gen_batch meta info: {test_gen_batch.meta_info}")
+            self.logger.debug(f"test_gen_batch meta info: {test_gen_batch.meta_info}")
 
             # # pad to be divisible by dp_size
             # test_gen_batch_padded, pad_size = pad_dataproto_to_divisor(test_gen_batch, self.actor_rollout_wg.world_size)
@@ -770,8 +903,30 @@ class RayPPOTrainer:
                                                     actor_rollout_wg=self.actor_rollout_wg,
                                                     envs=self.val_envs,
                                                     is_train=False,
+                                                    inverse_dynamics_wg=None,
                                                     )
-            print('validation generation end')
+            self.logger.info('validation generation end')
+
+# 导出验证数据到Excel
+            try:
+                from datetime import datetime
+                output_dir = "data_out"
+                if not os.path.exists(output_dir):
+                    os.makedirs(output_dir, exist_ok=True)
+                now_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                experiment_name = getattr(self.config.trainer, 'experiment_name', 'default')
+                seed = getattr(self.config.env, 'seed', 'unknown')
+                #这里获取当前的global_steps
+                global_steps = self.global_steps
+                output_path = f"{output_dir}/val_{experiment_name}_seed{seed}_step{global_steps}_{now_str}.xlsx"
+                self.export_gen_batch_to_excel(
+                    gen_batch_output=test_output_gen_batch,
+                    output_path=output_path
+                )
+                print(f"Validation data exported to Excel: {output_path}")
+            except Exception as e:
+                print(f"Failed to export validation data to Excel: {e}")
+
             del test_batch
             test_batch = test_output_gen_batch
             # Store generated outputs
@@ -836,8 +991,8 @@ class RayPPOTrainer:
 
         for data_source, tool_calls in data_source_tool_calling.items():
             metric_dict[f'val/{data_source}/tool_call_count/mean'] = np.mean(tool_calls)
-            # metric_dict[f'val/{data_source}/tool_call_count/max'] = np.max(tool_calls)
-            # metric_dict[f'val/{data_source}/tool_call_count/min'] = np.min(tool_calls)
+            metric_dict[f'val/{data_source}/tool_call_count/max'] = np.max(tool_calls)
+            metric_dict[f'val/{data_source}/tool_call_count/min'] = np.min(tool_calls)
 
         for k, v in success_rate.items():
             metric_dict[f'val/{k}'] = v
@@ -886,6 +1041,16 @@ class RayPPOTrainer:
             rm_cls = RayClassWithInitArgs(self.role_worker_mapping[Role.RewardModel], config=self.config.reward_model)
             self.resource_pool_to_cls[resource_pool]["rm"] = rm_cls
 
+        # create inverse dynamics model if needed (only when use_separate_model=True)
+        if self.use_inverse_dynamics and self.use_separate_inverse_dynamics:
+            resource_pool = self.resource_pool_manager.get_resource_pool(Role.InverseDynamics)
+            inv_dyn_cls = RayClassWithInitArgs(
+                cls=self.role_worker_mapping[Role.InverseDynamics], 
+                config=self.config.inverse_dynamics
+            )
+            self.resource_pool_to_cls[resource_pool]["inverse_dynamics"] = inv_dyn_cls
+        # 如果复用Actor，逆动力学参数会随Actor一起保存，不需要单独处理
+
         # initialize WorkerGroup
         # NOTE: if you want to use a different resource pool for each role, which can support different parallel size,
         # you should not use `create_colocated_worker_cls`.
@@ -914,8 +1079,19 @@ class RayPPOTrainer:
             self.rm_wg = all_wg["rm"]
             self.rm_wg.init_model()
 
+        if self.use_inverse_dynamics and self.use_separate_inverse_dynamics:
+            self.inverse_dynamics_wg = all_wg["inverse_dynamics"]
+            self.inverse_dynamics_wg.init_model()
+
+        
         # we should create rollout at the end so that vllm can have a better estimation of kv cache memory
         self.actor_rollout_wg = all_wg["actor_rollout"]
+        # 传递 inverse_cold_start_path 到环境变量，以便 ActorRolloutRefWorker 可以访问
+        if self.use_inverse_dynamics and not self.use_separate_inverse_dynamics:
+            inverse_cold_start_path = self.config.inverse_dynamics.get('inverse_cold_start_path', None)
+            if inverse_cold_start_path and str(inverse_cold_start_path).lower() != "null":
+                import os
+                os.environ['INVERSE_COLD_START_PATH'] = str(inverse_cold_start_path)
         self.actor_rollout_wg.init_model()
 
         # create async rollout manager and request scheduler
@@ -931,14 +1107,14 @@ class RayPPOTrainer:
         # path: given_path + `/global_step_{global_steps}` + `/actor`
         local_global_step_folder = os.path.join(self.config.trainer.default_local_dir, f"global_step_{self.global_steps}")
 
-        print(f"local_global_step_folder: {local_global_step_folder}")
+        self.logger.info(f"local_global_step_folder: {local_global_step_folder}")
         actor_local_path = os.path.join(local_global_step_folder, "actor")
 
         actor_remote_path = None if self.config.trainer.default_hdfs_dir is None else os.path.join(self.config.trainer.default_hdfs_dir, f"global_step_{self.global_steps}", "actor")
 
         remove_previous_ckpt_in_save = self.config.trainer.get("remove_previous_ckpt_in_save", False)
         if remove_previous_ckpt_in_save:
-            print("Warning: remove_previous_ckpt_in_save is deprecated," + " set max_actor_ckpt_to_keep=1 and max_critic_ckpt_to_keep=1 instead")
+            self.logger.warning("remove_previous_ckpt_in_save is deprecated, set max_actor_ckpt_to_keep=1 and max_critic_ckpt_to_keep=1 instead")
         max_actor_ckpt_to_keep = self.config.trainer.get("max_actor_ckpt_to_keep", None) if not remove_previous_ckpt_in_save else 1
         max_critic_ckpt_to_keep = self.config.trainer.get("max_critic_ckpt_to_keep", None) if not remove_previous_ckpt_in_save else 1
 
@@ -948,6 +1124,12 @@ class RayPPOTrainer:
             critic_local_path = os.path.join(local_global_step_folder, "critic")
             critic_remote_path = None if self.config.trainer.default_hdfs_dir is None else os.path.join(self.config.trainer.default_hdfs_dir, f"global_step_{self.global_steps}", "critic")
             self.critic_wg.save_checkpoint(critic_local_path, critic_remote_path, self.global_steps, max_ckpt_to_keep=max_critic_ckpt_to_keep)
+
+        if self.use_inverse_dynamics and self.use_separate_inverse_dynamics:
+            inv_dyn_local_path = os.path.join(local_global_step_folder, "inverse_dynamics")
+            inv_dyn_remote_path = None if self.config.trainer.default_hdfs_dir is None else os.path.join(self.config.trainer.default_hdfs_dir, f"global_step_{self.global_steps}", "inverse_dynamics")
+            self.inverse_dynamics_wg.save_checkpoint(inv_dyn_local_path, inv_dyn_remote_path, self.global_steps, max_ckpt_to_keep=max_critic_ckpt_to_keep)
+        # 如果复用Actor，逆动力学参数会随Actor一起保存，不需要单独处理
 
         # save dataloader
         dataloader_local_path = os.path.join(local_global_step_folder, "data.pt")
@@ -976,7 +1158,7 @@ class RayPPOTrainer:
         # find global_step_folder
         if self.config.trainer.resume_mode == "auto":
             if global_step_folder is None:
-                print("Training from scratch")
+                self.logger.info("Training from scratch")
                 return 0
         else:
             if self.config.trainer.resume_mode == "resume_path":
@@ -986,12 +1168,12 @@ class RayPPOTrainer:
                 if not os.path.isabs(global_step_folder):
                     working_dir = os.getcwd()
                     global_step_folder = os.path.join(working_dir, global_step_folder)
-        print(f"Load from checkpoint folder: {global_step_folder}")
+        self.logger.info(f"Load from checkpoint folder: {global_step_folder}")
         # set global step
         self.global_steps = int(global_step_folder.split("global_step_")[-1])
 
-        print(f"Setting global step to {self.global_steps}")
-        print(f"Resuming from {global_step_folder}")
+        self.logger.info(f"Setting global step to {self.global_steps}")
+        self.logger.info(f"Resuming from {global_step_folder}")
 
         actor_path = os.path.join(global_step_folder, "actor")
         critic_path = os.path.join(global_step_folder, "critic")
@@ -1001,6 +1183,11 @@ class RayPPOTrainer:
         if self.use_critic:
             self.critic_wg.load_checkpoint(critic_path, del_local_after_load=self.config.trainer.del_local_ckpt_after_load)
 
+        if self.use_inverse_dynamics and self.use_separate_inverse_dynamics:
+            inv_dyn_path = os.path.join(global_step_folder, "inverse_dynamics")
+            if os.path.exists(inv_dyn_path):
+                self.inverse_dynamics_wg.load_checkpoint(inv_dyn_path, del_local_after_load=self.config.trainer.del_local_ckpt_after_load)
+
         # load dataloader,
         # TODO: from remote not implemented yet
         dataloader_local_path = os.path.join(global_step_folder, "data.pt")
@@ -1008,7 +1195,73 @@ class RayPPOTrainer:
             dataloader_state_dict = torch.load(dataloader_local_path, weights_only=False)
             self.train_dataloader.load_state_dict(dataloader_state_dict)
         else:
-            print(f"Warning: No dataloader state found at {dataloader_local_path}, will start from scratch")
+            self.logger.warning(f"No dataloader state found at {dataloader_local_path}, will start from scratch")
+
+    def load_model_from_cold_start(self, model_path: str, del_local_after_load: bool = False):
+        """
+        Load pretrained model from a fixed path.
+        
+        Args:
+            model_path (str): Path to the model directory. The directory should contain:
+                - actor/ subdirectory with actor model checkpoint
+                - critic/ subdirectory with critic model checkpoint (if use_critic is True)
+            del_local_after_load (bool): Whether to delete local checkpoint after loading. Defaults to False.
+        
+        Example:
+            model_path structure:
+            /path/to/pretrained_model/
+                actor/
+                    model.pt
+                    optimizer.pt
+                    ...
+                critic/
+                    model.pt
+                    optimizer.pt
+                    ...
+        """
+        # Handle relative paths
+        if not os.path.isabs(model_path):
+            working_dir = os.getcwd()
+            model_path = os.path.join(working_dir, model_path)
+        
+        # Check if model path exists
+        if not os.path.exists(model_path):
+            raise ValueError(f"Model path does not exist: {model_path}")
+        
+        self.logger.info(f"Loading pretrained model from: {model_path}")
+        
+        # Load actor model
+        actor_path = os.path.join(model_path, "actor")
+        if not os.path.exists(actor_path):
+            raise ValueError(f"Actor model path does not exist: {actor_path}")
+        
+        self.logger.info(f"Loading actor model from: {actor_path}")
+        self.actor_rollout_wg.load_checkpoint(
+            actor_path, 
+            del_local_after_load=del_local_after_load
+        )
+        
+        # Load critic model if needed
+        if self.use_critic:
+            critic_path = os.path.join(model_path, "critic")
+            if not os.path.exists(critic_path):
+                self.logger.warning(f"Critic model path does not exist: {critic_path}, skipping critic loading")
+            else:
+                self.logger.info(f"Loading critic model from: {critic_path}")
+                self.critic_wg.load_checkpoint(
+                    critic_path, 
+                    del_local_after_load=del_local_after_load
+                )
+        
+        if self.use_inverse_dynamics and self.use_separate_inverse_dynamics:
+            inv_dyn_path = os.path.join(model_path, "inverse_dynamics")
+            if not os.path.exists(inv_dyn_path):
+                self.logger.warning(f"Inverse Dynamics model path does not exist: {inv_dyn_path}, skipping inverse dynamics loading")
+            else:
+                self.logger.info(f"Loading inverse dynamics model from: {inv_dyn_path}")
+                self.inverse_dynamics_wg.load_checkpoint(inv_dyn_path, del_local_after_load=del_local_after_load)
+        
+        self.logger.info("Pretrained model loaded successfully")
 
     def _balance_batch(self, batch: DataProto, metrics, logging_prefix="global_seqlen"):
         """Reorder the data on single controller such that each dp rank gets similar total tokens"""
@@ -1040,7 +1293,7 @@ class RayPPOTrainer:
             default_backend=self.config.trainer.logger,
             config=OmegaConf.to_container(self.config, resolve=True),
         )
-
+        # breakpoint()
         self.global_steps = 0
 
         # load checkpoint before doing anything
@@ -1058,11 +1311,13 @@ class RayPPOTrainer:
 
         # add tqdm
         progress_bar = tqdm(total=self.total_training_steps, initial=self.global_steps, desc="Training Progress")
-
+        env_name = self.config.env.env_name.lower()
+        print(f"启动环境 env_name: {env_name}")
         # we start from step 1
         self.global_steps += 1
         last_val_metrics = None
-
+        from datetime import datetime
+        now_str = datetime.now().strftime("%Y%m%d_%H%M%S")  # 加入时分秒，避免重名
         for epoch in range(self.config.trainer.total_epochs):
             for batch_dict in self.train_dataloader:
                 metrics = {}
@@ -1086,7 +1341,8 @@ class RayPPOTrainer:
                 )
 
                 is_last_step = self.global_steps >= self.total_training_steps
-
+                
+                
                 with _timer("step", timing_raw):
                     # generate a batch
                     with _timer("gen", timing_raw):
@@ -1096,14 +1352,364 @@ class RayPPOTrainer:
                         #     self.async_rollout_manager.wake_up()
                         #     gen_batch_output = self.async_rollout_manager.generate_sequences(gen_batch)
                         #     self.async_rollout_manager.sleep()
+                        # 使用配置中的调试缓存设置
+                        cache_file = self.debug_gen_batch_cache_path
+                        cache_enable = self.debug_gen_batch_cache_enable
+                        
+                        # 根据batch_size生成缓存文件名（使用环境进程数作为batch_size）
+                        cache_file_with_batch_size = None
+                        batch_size = self.envs.envs.num_processes
+                        if cache_enable and cache_file and batch_size is not None:
+                            cache_dir = os.path.dirname(cache_file)
+                            cache_basename = os.path.basename(cache_file)
+                            cache_name, cache_ext = os.path.splitext(cache_basename)
+                            cache_file_with_batch_size = os.path.join(cache_dir, f"{cache_name}_{batch_size}{cache_ext}")
+                        
+                        # 如果存在带batch_size的缓存文件，直接加载
+                        if cache_enable and cache_file_with_batch_size and os.path.exists(cache_file_with_batch_size):
+                            try:
+                                gen_batch_output = DataProto.load_from_disk(cache_file_with_batch_size)
+                                self.logger.info(f"Loaded gen_batch_output from cache: {cache_file_with_batch_size}")
+                            except Exception as e:
+                                self.logger.info(f"Failed to load from cache: {e}, will generate new data")
+                                # 如果加载失败，继续生成
+                                gen_batch_output = None
+                        else:
+                            gen_batch_output = None
+                        
+                        # 如果缓存不存在或加载失败，需要和环境交互生成
+                        if gen_batch_output is None:
+                            ################ agent-environment loop ###############
+                            gen_batch_output = self.traj_collector.multi_turn_loop(
+                                                                    gen_batch=gen_batch,
+                                                                    actor_rollout_wg=self.actor_rollout_wg,
+                                                                    envs=self.envs,
+                                                                    is_train=True,
+                                                                    inverse_dynamics_wg=None,
+                                                                    )
+                            
+                            # 如果启用了缓存，保存到带batch_size的文件
+                            if cache_enable and cache_file_with_batch_size:
+                                try:
+                                    os.makedirs(os.path.dirname(cache_file_with_batch_size) or ".", exist_ok=True)
+                                    gen_batch_output.save_to_disk(cache_file_with_batch_size)
+                                    self.logger.info(f"Saved gen_batch_output to cache: {cache_file_with_batch_size}")
+                                except Exception as e:
+                                    self.logger.info(f"Failed to save to cache: {e}")
 
-                        ################ agent-environment loop ###############
-                        gen_batch_output = self.traj_collector.multi_turn_loop(
-                                                                gen_batch=gen_batch,
-                                                                actor_rollout_wg=self.actor_rollout_wg,
-                                                                envs=self.envs,
-                                                                is_train=True,
-                                                                )
+                        # 将轨迹数据添加到 SFT buffer（无论是否从缓存加载）
+                        if gen_batch_output is not None and self.use_inverse_dynamics and self.sft_enable:
+                            self._add_to_sft_buffer(gen_batch_output)
+
+                    
+
+                    # 判断是否需要进行SFT更新：
+                    # 按照 sft_update_freq 的间隔进行更新（冷启动已在rollout之前执行，这里只处理普通SFT更新）
+                    is_scheduled_update = (self.global_steps % self.sft_update_freq == 0)
+                    should_update_sft = (
+                            self.sft_enable and 
+                            self.use_inverse_dynamics and 
+                            is_scheduled_update
+                        )
+                    
+                    if should_update_sft:
+                        # ==================== 普通SFT更新：从buffer中采样数据 ====================
+                        # 整个块用try包裹，确保即使出错也不影响PPO训练主流程
+                        try:
+                            # 1. 从 SFT buffer 中采样固定数量的数据
+                            list_data_inverse_dynamic = []
+                            if len(self.sft_buffer) > 0:
+                                # 从 buffer 中随机采样
+                                sample_size = min(self.sft_buffer_sample_size, len(self.sft_buffer))
+                                list_data_inverse_dynamic = random.sample(self.sft_buffer, sample_size)
+                                self.logger.info(f"[Step {self.global_steps}] 从 SFT buffer 中采样 {len(list_data_inverse_dynamic)} 条数据（buffer 总大小: {len(self.sft_buffer)}）")
+                            else:
+                                self.logger.warning(f"[Step {self.global_steps}] SFT buffer 为空，跳过SFT更新")
+
+                            # 2. 转换为SFT格式
+                            if len(list_data_inverse_dynamic) > 0:
+                                sft_dataset = self.convert_to_sft_format(list_data_inverse_dynamic)
+                            else:
+                                sft_dataset = []
+
+                            # 2.1 在转换为 SFT 格式后保存到 data_out/inverse/
+                            if len(sft_dataset) > 0:
+                                try:
+                                    from datetime import datetime
+                                    inverse_out_dir = "data_out/inverse"
+                                    os.makedirs(inverse_out_dir, exist_ok=True)
+                                    now_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                                    inverse_json_path = os.path.join(inverse_out_dir, f"step_{self.global_steps}_{now_str}.json")
+                                    with open(inverse_json_path, "w", encoding="utf-8") as f:
+                                        json.dump(sft_dataset, f, ensure_ascii=False, indent=2, default=str)
+                                    self.logger.info(f"[Step {self.global_steps}] SFT格式数据已保存到 {inverse_json_path}（{len(sft_dataset)} 条）")
+                                except Exception as e:
+                                    self.logger.warning(f"[Step {self.global_steps}] 保存 SFT 格式数据失败: {e}")
+                            
+                            # 3. 检查是否需要进行SFT更新
+                            should_train = len(list_data_inverse_dynamic) > 0 and len(sft_dataset) > 0
+                            
+                            if should_train:
+                                    # 使用sft默认配置
+                                    sft_mini_batch_size = self.sft_mini_batch_size
+                                    sft_micro_batch_size = self.sft_micro_batch_size
+                                    sft_num_epochs = self.sft_num_epochs
+                                    training_type = "SFT更新"
+                                    
+                                    self.logger.info(f"[Step {self.global_steps}] 开始{training_type}训练:")
+                                    self.logger.info(f"  - 数据量: {len(sft_dataset)} 条")
+                                    self.logger.info(f"  - Mini batch size: {sft_mini_batch_size}")
+                                    self.logger.info(f"  - Micro batch size: {sft_micro_batch_size}")
+                                    self.logger.info(f"  - Epoch数: {sft_num_epochs}")
+                                    
+                                    # 保存为临时parquet文件
+                                    import tempfile
+                                    import pandas as pd
+                                    from verl.utils.dataset import SFTDataset
+                                    from torch.utils.data import DataLoader
+                                    
+                                    temp_dir = tempfile.mkdtemp(prefix="sft_")
+                                    
+                                    # ==================== 划分训练集和验证集 ====================
+                                    # 打乱数据集
+                                    random.shuffle(sft_dataset)
+                                    # 测试
+                                    # sft_dataset[0:300]
+                                    
+                                    # 计算划分点
+                                    val_split_ratio = self.sft_val_split_ratio
+                                    split_idx = int(len(sft_dataset) * (1 - val_split_ratio))
+                                    train_sft_dataset = sft_dataset[:split_idx]
+                                    val_sft_dataset = sft_dataset[split_idx:]
+                                    
+                                    # 关键修复：在数据集层面填充训练集，使其长度能被batch_size整除
+                                    # 这样后续DataLoader产生的每个batch大小都会一致，避免同步问题
+                                    original_train_size = len(train_sft_dataset)
+                                    if original_train_size > 0 and sft_mini_batch_size > 0:
+                                        # 计算目标大小：向上取整到batch_size的倍数
+                                        target_size = ((original_train_size + sft_mini_batch_size - 1) // sft_mini_batch_size) * sft_mini_batch_size
+                                        
+                                        if target_size > original_train_size:
+                                            # 需要填充的数量
+                                            num_to_pad = target_size - original_train_size
+                                            # 通过重复数据来填充（循环重复）
+                                            padding_data = (train_sft_dataset * ((num_to_pad // original_train_size) + 1))[:num_to_pad]
+                                            train_sft_dataset = train_sft_dataset + padding_data
+                                            
+                                            self.logger.info(f"[Step {self.global_steps}] 训练集填充: {original_train_size} -> {len(train_sft_dataset)} (batch_size={sft_mini_batch_size})")
+                                    
+                                    self.logger.info(f"[Step {self.global_steps}] 数据集划分:")
+                                    self.logger.info(f"  - 训练集: {len(train_sft_dataset)} 条 ({len(train_sft_dataset)/len(sft_dataset)*100:.1f}%)")
+                                    self.logger.info(f"  - 验证集: {len(val_sft_dataset)} 条 ({len(val_sft_dataset)/len(sft_dataset)*100:.1f}%)")
+                                    
+                                    # 保存训练集和验证集为parquet
+                                    train_parquet = os.path.join(temp_dir, "sft_train.parquet")
+                                    val_parquet = os.path.join(temp_dir, "sft_val.parquet")
+                                    
+                                    pd.DataFrame(train_sft_dataset).to_parquet(train_parquet, index=False)
+                                    if len(val_sft_dataset) > 0:
+                                        pd.DataFrame(val_sft_dataset).to_parquet(val_parquet, index=False)
+                                    
+                                    # 创建SFTDataset
+                                    sft_data_config = {
+                                        'prompt_key': 'prompt',
+                                        'response_key': 'response',
+                                        'max_length': self.config.data.get('max_prompt_length', 2048),
+                                        'truncation': self.config.data.get('truncation', 'right'),
+                                    }
+                                    
+                                    train_dataset = SFTDataset(
+                                        parquet_files=[train_parquet],
+                                        tokenizer=self.tokenizer,
+                                        config=sft_data_config
+                                    )
+                                    
+                                    val_dataset = None
+                                    if len(val_sft_dataset) > 0:
+                                        val_dataset = SFTDataset(
+                                            parquet_files=[val_parquet],
+                                            tokenizer=self.tokenizer,
+                                            config=sft_data_config
+                                        )
+                                    
+                                    # 创建DataLoader
+                                    train_dataloader = DataLoader(
+                                        train_dataset,
+                                        batch_size=sft_mini_batch_size,  # 使用配置的batch size
+                                        shuffle=False,
+                                        num_workers=0,
+                                        pin_memory=False,
+                                    )
+                                    
+                                    val_dataloader = None
+                                    if val_dataset is not None:
+                                        val_dataloader = DataLoader(
+                                            val_dataset,
+                                            batch_size=sft_mini_batch_size,
+                                            shuffle=False,
+                                            num_workers=0,
+                                            pin_memory=False,
+                                        )
+                                    
+                                    # ==================== 普通SFT训练逻辑 ====================
+                                    # 遍历DataLoader，转换为DataProto并训练
+                                    # 注意：由于在数据集层面已经填充，每个batch的大小应该都是一致的
+                                    all_batches = []
+                                    batch_count = 0
+                                    expected_batch_size = None
+                                    for batch in train_dataloader:
+                                        batch_count += 1
+                                        batch_proto = DataProto.from_single_dict(
+                                            {
+                                                'input_ids': batch['input_ids'],
+                                                'attention_mask': batch['attention_mask'],
+                                                'position_ids': batch['position_ids'],
+                                                'loss_mask': batch['loss_mask'],
+                                            },
+                                            meta_info={
+                                                'num_epochs': self.sft_num_epochs,
+                                                'sft_micro_batch_size': self.sft_micro_batch_size,
+                                                'batch_info': f"{batch_count}",  # 添加batch信息用于调试
+                                            },
+                                            auto_padding=True,
+                                        )
+                                        
+                                        # 验证batch大小一致性（用于调试）
+                                        current_batch_size = len(batch_proto)
+                                        if expected_batch_size is None:
+                                            expected_batch_size = current_batch_size
+                                        elif current_batch_size != expected_batch_size:
+                                            self.logger.warning(f"[Step {self.global_steps}] Batch {batch_count} 大小不一致: 期望 {expected_batch_size}, 实际 {current_batch_size}")
+
+                                        all_batches.append(batch_proto)
+                                    
+                                    self.logger.info(f"[Step {self.global_steps}] 共准备 {len(all_batches)} 个batch，每个batch大小: {expected_batch_size}")
+                                    self.logger.info(f"------------------------- 开始SFT训练: ---------------------------")
+                                    # 对每个batch进行SFT训练
+                                    if len(all_batches) > 0:
+                                        import time
+                                        # 记录SFT训练开始时间
+                                        sft_train_start_time = time.time()
+                                        
+                                        total_sft_loss = 0.0
+                                        total_sft_samples = 0
+                                        num_sft_batches = 0
+                                        for batch_idx, batch_proto in enumerate(all_batches):
+                                            # 记录单次训练开始时间
+                                            batch_start_time = time.time()
+                                            
+                                            batch_proto.meta_info["adapter_name"] = "inverse"
+                                            sft_output = self.actor_rollout_wg.update_actor_sft_liuxc(
+                                                data=batch_proto
+                                            )
+                                            
+                                            # 记录单次训练结束时间并计算耗时
+                                            batch_end_time = time.time()
+                                            batch_duration = batch_end_time - batch_start_time
+                                            # 累积metrics
+                                            sft_batch_metrics = sft_output.meta_info.get("metrics", {})
+                                            batch_loss = sft_batch_metrics.get("sft/loss", 0.0)
+                                            batch_num = sft_batch_metrics.get("sft/num_batches", 1)
+                                            total_sft_loss += batch_loss * batch_num
+                                            total_sft_samples += sft_batch_metrics.get("sft/num_samples", 0)
+                                            num_sft_batches += batch_num
+
+                                            # 清理中间变量（内存优化）- 修复OOM问题
+                                            # 记录内存使用情况（如果可用）
+                                            
+                                            max_mem = sft_batch_metrics.get("sft/perf/max_memory_allocated_gb", 0)                         
+                                            # 删除中间变量释放内存
+                                            del sft_batch_metrics
+                                            sft_output = None
+                                            
+                                            # 定期清理GPU缓存（每20个batch清理一次）
+                                            # if batch_idx % 20 == 0 and batch_idx > 0:
+                                            #     import torch
+                                            #     if torch.cuda.is_available():
+                                            #         torch.cuda.empty_cache()
+                                            #         self.logger.info(f"  Batch {batch_idx+1}: 清理GPU缓存")
+                                            
+                                            # if batch_idx % 10 == 0:
+                                            self.logger.info(f"Batch {batch_idx+1}/{len(all_batches)}, Loss: {batch_loss:.4f},training time: {batch_duration:.2f}s,内存使用: {max_mem:.2f} GB")
+                                        
+                                        # 记录SFT训练结束时间并计算总耗时
+                                        sft_train_end_time = time.time()
+                                        sft_train_duration = sft_train_end_time - sft_train_start_time
+                                        
+                                        # 计算平均metrics
+                                        avg_sft_loss = total_sft_loss / num_sft_batches if num_sft_batches > 0 else 0.0
+                                        
+                                        sft_metrics = {
+                                            "sft/loss": avg_sft_loss,
+                                            "sft/num_samples": total_sft_samples,
+                                            "sft/num_batches": num_sft_batches,
+                                            "sft/train_time": sft_train_duration,  # 训练时间（秒）
+                                        }
+                                        self.logger.info(f"[Step {self.global_steps}] SFT训练完成:")
+                                        
+                                        self.logger.info(f"  - 平均Loss: {avg_sft_loss:.4f}")
+                                        self.logger.info(f"  - 总样本数: {total_sft_samples}")
+                                        self.logger.info(f"  - 总batch数: {num_sft_batches}")
+                                        self.logger.info(f"  - 训练时间: {sft_train_duration:.2f} 秒 ({sft_train_duration/60:.2f} 分钟)")
+                                        
+                                        metrics.update(sft_metrics)
+                                        self.logger.info(f"[Step {self.global_steps}] SFT training completed: {sft_metrics}")
+                                        # ==================== 在验证集上评估模型 ====================
+                                        if val_dataloader is not None and len(val_sft_dataset) > 0:
+                                            self.logger.info(f"[Step {self.global_steps}] 开始在验证集上评估模型...")
+                                            import time
+                                            val_start_time = time.time()
+                                            
+                                            val_accuracy = self._validate_sft_model(val_dataloader, val_sft_dataset)
+                                            
+                                            val_end_time = time.time()
+                                            val_duration = val_end_time - val_start_time
+                                            
+                                            # 将验证指标添加到metrics
+                                            val_metrics_prefix = "sft"
+                                            
+                                            val_metrics = {
+                                                f"{val_metrics_prefix}/val_accuracy": val_accuracy,
+                                                f"{val_metrics_prefix}/val_samples": len(val_sft_dataset),
+                                                f"{val_metrics_prefix}/val_time": val_duration,  # 验证时间（秒）
+                                            }
+                                            metrics.update(val_metrics)
+                                            self.logger.info(f"[Step {self.global_steps}] 验证集评估完成:")
+                                            self.logger.info(f"  - 准确率: {val_accuracy:.4f}")
+                                            self.logger.info(f"  - 验证样本数: {len(val_sft_dataset)}")
+                                            self.logger.info(f"  - 验证时间: {val_duration:.2f} 秒 ({val_duration/60:.2f} 分钟)")
+
+                                    # 清理临时文件
+                                    import shutil
+                                    shutil.rmtree(temp_dir, ignore_errors=True)
+                                    
+                                    # 根据配置决定是否清空 buffer
+                                    if self.sft_reset_after_update:
+                                        self.sft_buffer.clear()
+                                        self.logger.info(f"[Step {self.global_steps}] SFT buffer 已清空（根据配置 sft_reset_after_update=True）")
+                                    
+                        except Exception as e:
+                            self.logger.error(f"[Step {self.global_steps}] Inverse dynamics data collection/SFT training failed: {e}", exc_info=True)
+                            import traceback
+                            traceback.print_exc()
+                            #报错的话，导出当前的gen_batch_output到Excel
+                            try:
+                                from datetime import datetime
+                                now_str = datetime.now().strftime("%Y%m%d")
+                                output_dir = "data_out"
+                                if not os.path.exists(output_dir):
+                                    os.makedirs(output_dir, exist_ok=True)
+                                output_path = f"{output_dir}/output_step_erro_{now_str}_{self.global_steps}.xlsx"
+                                self.export_gen_batch_to_excel(
+                                    gen_batch_output=gen_batch_output,
+                                    output_path=output_path
+                                )
+                            except Exception as e:
+                                self.logger.error(f"[Step {self.global_steps}] Failed to export to Excel: {e}", exc_info=True)
+                            # 继续PPO训练，不中断
+                        # ==================== 逆动力学数据收集和SFT训练结束 ====================
+
+
                     if self.config.algorithm.adv_estimator == AdvantageEstimator.REMAX:
                         with _timer("gen_max", timing_raw):
                             gen_baseline_batch = deepcopy(gen_batch)
@@ -1140,7 +1746,11 @@ class RayPPOTrainer:
                     # balance the number of valid tokens on each dp rank.
                     # Note that this breaks the order of data inside the batch.
                     # Please take care when you implement group based adv computation such as GRPO and rloo
+                    # 保存原始索引，以便后续恢复顺序（用于导出Excel等场景）
                     if self.config.trainer.balance_batch:
+                        # 在重新排序之前，保存原始索引到 non_tensor_batch
+                        original_indices = np.arange(len(batch))
+                        batch.non_tensor_batch["original_indices"] = original_indices
                         self._balance_batch(batch, metrics=metrics)
 
                     # compute global_valid tokens
@@ -1215,7 +1825,7 @@ class RayPPOTrainer:
                             reward_tensor, reward_extra_infos_dict = ray.get(future_reward)
                         batch.batch["token_level_scores"] = reward_tensor
 
-                        print(f"{list(reward_extra_infos_dict.keys())=}")
+                        self.logger.info(f"reward_extra_infos_dict keys: {list(reward_extra_infos_dict.keys())}")
                         if reward_extra_infos_dict:
                             batch.non_tensor_batch.update({k: np.array(v) for k, v in reward_extra_infos_dict.items()})
 
@@ -1237,6 +1847,47 @@ class RayPPOTrainer:
 
                         norm_adv_by_std_in_grpo = self.config.algorithm.get("norm_adv_by_std_in_grpo", True)  # GRPO adv normalization factor
 
+                        # 计算逆动力学策略的权重,通过在batch内标准化由seq_logprob得出的权重，乘在loss函数前
+                        if self.config.algorithm.use_inverse_dynamics and self.use_inverse_weight:
+                            logp = batch.non_tensor_batch["inv_dyn_seq_logprob"]
+                            # 处理可能的嵌套列表或 object 类型，确保转换为数值列表
+                            if isinstance(logp, np.ndarray):
+                                if logp.dtype == np.object_:
+                                    # object 类型，展平并转换
+                                    logp = np.array([float(x) for x in logp.flatten() if x is not None])
+                                else:
+                                    logp = logp.flatten()
+                            
+                            if isinstance(logp, list):
+                                # 展平嵌套列表并转换为 float
+                                flat_logp = []
+                                for item in logp:
+                                    if isinstance(item, (list, np.ndarray)):
+                                        flat_logp.extend([float(x) for x in item if x is not None])
+                                    else:
+                                        flat_logp.append(float(item) if item is not None else 0.0)
+                                logp = flat_logp
+                            # 转成 tensor（float32 即可）
+                            ell = torch.as_tensor(logp, dtype=torch.float32)
+                            # batch 内标准化
+                            mu = ell.mean()
+                            # 兼容新旧版本的 PyTorch
+                            try:
+                                std = ell.std(correction=0)  # 新版本使用 correction # population std，更稳定
+                            except TypeError:
+                                std = ell.std(unbiased=False)  # 旧版本使用 unbiased
+                            z = (ell - mu) / (std + 1e-6)           # z-score
+                            # sigmoid 映射到权重
+                            beta = 1.0
+                            sig = torch.sigmoid(beta * z)
+                            w_min, w_max = 0.5, 1.5
+                            w = w_min + (w_max - w_min) * sig
+                            #batch normalize（非常重要）
+                            w = w / w.mean()
+                            # 存回 batch（仍然按 step 对齐）
+                            # 必须存储为 np.ndarray 类型，因为 DataProto.chunk() 要求 non_tensor_batch 中的值都是 np.ndarray
+                            batch.non_tensor_batch["inv_dyn_step_weight"] = w.detach().cpu().numpy()
+                            
                         batch = compute_advantage(
                             batch,
                             adv_estimator=self.config.algorithm.adv_estimator,
@@ -1252,6 +1903,10 @@ class RayPPOTrainer:
                             gigpo_mode=self.config.algorithm.gigpo.mode,
                             gigpo_enable_similarity= self.config.algorithm.gigpo.enable_similarity,
                             gigpo_similarity_thresh=self.config.algorithm.gigpo.similarity_thresh,
+                            gigpo_format_reward_weight=self.config.algorithm.gigpo.format_reward_weight,
+                            gigpo_prediction_reward_weight=self.config.algorithm.gigpo.prediction_reward_weight,
+                            use_inverse_weight=self.use_inverse_weight,
+                            env_name=env_name,
                         )
 
                     # update critic
@@ -1265,8 +1920,11 @@ class RayPPOTrainer:
                     if self.config.trainer.critic_warmup <= self.global_steps:
                         # update actor
                         with _timer("update_actor", timing_raw):
+                            batch_size = len(batch) if batch.batch is not None else (len(batch.non_tensor_batch[list(batch.non_tensor_batch.keys())[0]]) if batch.non_tensor_batch else 0)
                             batch.meta_info["multi_turn"] = self.config.actor_rollout_ref.rollout.multi_turn.enable
                             actor_output = self.actor_rollout_wg.update_actor(batch)
+                        update_actor_time = timing_raw.get("update_actor", 0)
+                        self.logger.info(f"Update actor - step: {self.global_steps}, batch_size: {batch_size},time={update_actor_time}")
                         actor_output_metrics = reduce_metrics(actor_output.meta_info["metrics"])
                         metrics.update(actor_output_metrics)
 
@@ -1274,7 +1932,7 @@ class RayPPOTrainer:
                     rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)
                     if rollout_data_dir:
                         with _timer("dump_rollout_generations", timing_raw):
-                            print(batch.batch.keys())
+                            self.logger.info(f"batch.batch keys: {list(batch.batch.keys())}")
                             inputs = self.tokenizer.batch_decode(batch.batch["prompts"], skip_special_tokens=True)
                             outputs = self.tokenizer.batch_decode(batch.batch["responses"], skip_special_tokens=True)
                             scores = batch.batch["token_level_scores"].sum(-1).cpu().tolist()
@@ -1285,6 +1943,25 @@ class RayPPOTrainer:
                                 reward_extra_infos_dict=reward_extra_infos_dict,
                                 dump_path=rollout_data_dir,
                             )
+
+                    # 阶段性导出数据到Excel
+                    try:
+                        if self.debug_export_gen_batch_excel_freq > 0 and self.global_steps % self.debug_export_gen_batch_excel_freq == 0:
+                            with _timer("data/export_excel", timing_raw):
+                                output_dir = "data_out"
+                                if not os.path.exists(output_dir):
+                                    os.makedirs(output_dir, exist_ok=True)
+                                output_path = f"{output_dir}/output_step_{now_str}_{self.global_steps}.xlsx"
+                                self.export_gen_batch_to_excel(
+                                    gen_batch_output=batch,
+                                    output_path=output_path
+                                )
+                            # 在with块外部读取时间，确保时间已更新
+                            export_time = timing_raw.get('data/export_excel', 0)
+                            self.logger.info(f"Exported to Excel: {output_path}, time: {export_time:.2f}s")
+                    # 不影响后面的流程
+                    except Exception as e:
+                        self.logger.info(f"Failed to export to Excel: {e}")
 
                     # validate
                     if self.val_reward_fn is not None and self.config.trainer.test_freq > 0 and (is_last_step or self.global_steps % self.config.trainer.test_freq == 0):
@@ -1321,3 +1998,747 @@ class RayPPOTrainer:
                     pprint(f"Final validation metrics: {last_val_metrics}")
                     progress_bar.close()
                     return
+
+    def _add_to_sft_buffer(self, gen_batch_output: DataProto):
+        """
+        从 gen_batch_output 中提取轨迹数据并添加到 SFT buffer 中
+        
+        Args:
+            gen_batch_output: 包含轨迹数据的 DataProto 对象
+        """
+        if not self.use_inverse_dynamics or not self.sft_enable:
+            return
+        
+        try:
+            # 提取轨迹数据
+            non_tensor_batch_keys_to_select = ["goal", "current_state", "admissible_actions", "next_state_gt", "state_delta_gt", "action"]
+            non_tensor_batch = gen_batch_output.select(
+                non_tensor_batch_keys=non_tensor_batch_keys_to_select,
+            ).non_tensor_batch
+            
+            # 将 non_tensor_batch (dict of lists/arrays) 转成轨迹步骤的字典列表
+            dict_keys = [k for k in non_tensor_batch_keys_to_select if k in non_tensor_batch]
+            max_len = max(len(non_tensor_batch[k]) for k in dict_keys) if dict_keys else 0
+            
+            traj_step_list = []
+            for i in range(max_len):
+                step = {}
+                for k in dict_keys:
+                    vals = non_tensor_batch[k]
+                    if isinstance(vals, (list, np.ndarray)):
+                        if i < len(vals):
+                            v = vals[i]
+                        else:
+                            v = ""
+                        # 如果值是numpy类型则转为Python类型
+                        if hasattr(v, "item"):
+                            # 只有大小为1的数组才能用item()
+                            if hasattr(v, "size") and v.size == 1:
+                                v = v.item()
+                            elif isinstance(v, np.ndarray):
+                                # 多元素数组转为列表
+                                v = v.tolist() if v.size > 1 else str(v)
+                        step[k] = v
+                    else:
+                        # 不是序列,直接赋值
+                        step[k] = vals
+                traj_step_list.append(step)
+            
+            # 添加到 buffer
+            self.sft_buffer.extend(traj_step_list)
+            
+            # 如果 buffer 超过最大容量，根据策略删除数据
+            if len(self.sft_buffer) > self.sft_buffer_max_size:
+                excess = len(self.sft_buffer) - self.sft_buffer_max_size
+                if self.sft_buffer_eviction_policy == "random":
+                    # 随机丢弃策略：随机选择要删除的条目
+                    indices_to_remove = random.sample(range(len(self.sft_buffer)), excess)
+                    # 按降序排序，从后往前删除，避免索引变化
+                    indices_to_remove.sort(reverse=True)
+                    for idx in indices_to_remove:
+                        self.sft_buffer.pop(idx)
+                    self.logger.info(f"[SFT Buffer] Buffer exceeded max size, randomly removed {excess} entries. Current size: {len(self.sft_buffer)}")
+                else:
+                    # FIFO策略：删除最旧的数据（默认策略）
+                    self.sft_buffer = self.sft_buffer[excess:]
+                    self.logger.info(f"[SFT Buffer] Buffer exceeded max size, removed {excess} oldest entries. Current size: {len(self.sft_buffer)}")
+            else:
+                self.logger.info(f"[SFT Buffer] Added {len(traj_step_list)} entries. Current buffer size: {len(self.sft_buffer)}")
+        except Exception as e:
+            self.logger.error(f"[SFT Buffer] Failed to add data to buffer: {e}", exc_info=True)
+            import traceback
+            traceback.print_exc()
+
+    def convert_to_sft_format(
+        self, 
+        trajectories: List[Dict[str, Any]],
+        prompt_template: str = None,
+        task: str = None,
+        env_name: str = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        将轨迹数据转换为SFT训练格式
+        
+        Args:
+            trajectories: 轨迹数据列表，每个元素包含 (state_anchor, action, next_state_anchor, admissible_actions)
+            prompt_template: 可选的prompt模板，如果为None则根据环境名称自动选择
+            task: 任务描述（如果为None，会尝试从轨迹数据中提取）
+            env_name: 环境名称（如 'alfworld', 'babyai'），用于自动选择模板
+            
+        Returns:
+            List[Dict]: SFT格式的数据集，包含 'prompt' 和 'response' 字段
+        """
+        import json
+        
+        # 如果没有提供模板，根据环境名称自动选择
+        if prompt_template is None:
+            # 获取环境名称（优先使用传入的参数，否则从config中获取）
+            if env_name is None:
+                if hasattr(self, 'config') and hasattr(self.config, 'env') and hasattr(self.config.env, 'env_name'):
+                    env_name = self.config.env.env_name.lower()
+                else:
+                    env_name = ""
+            
+            # 根据环境名称选择模板
+            if "babyai" in env_name:
+                prompt_template = BABYAI_INVERSE_DYNAMICS_PROMPT
+            elif "webshop" in env_name:
+                prompt_template = WEBSHOP_INVERSE_DYNAMICS_TEMPLATE
+            elif "alfworld" in env_name:
+                prompt_template = INVERSE_DYNAMICS_TEMPLATE
+            else:
+                # 默认使用 ALF World 模板
+                prompt_template = INVERSE_DYNAMICS_TEMPLATE
+                self.logger.warning(f"未知环境类型: {env_name}，使用默认 ALF World 模板")
+            print(f"使用环境: {env_name}，选择的模板: {prompt_template}")
+
+                
+        sft_dataset = []                   
+        for idx, traj in enumerate(trajectories):
+            # 提取anchor状态（优先使用state_anchor和next_state_anchor）
+            state_anchor = traj.get('current_state', '')
+            next_state_anchor = traj.get('next_state_gt', '')
+            state_delta_anchor = traj.get('state_delta_gt', '')
+
+            # 提取admissible_actions
+            admissible_actions = traj.get('admissible_actions', [])
+            if not admissible_actions:
+                # 尝试从state中提取（旧格式）
+                admissible_actions = []
+            
+            action = traj.get('action', '')
+            
+            # 提取任务描述
+            current_task = task or traj.get('goal', '')
+
+            is_webshop_template = prompt_template == WEBSHOP_INVERSE_DYNAMICS_TEMPLATE
+            
+            # 跳过无效数据
+            if is_webshop_template:
+                if not state_anchor or not action or state_delta_anchor is None or state_delta_anchor == "":
+                    self.logger.warning(
+                        f"跳过无效轨迹 {idx}: state_anchor={bool(state_anchor)}, action={bool(action)}, state_delta_anchor={bool(state_delta_anchor)}"
+                    )
+                    continue
+            elif not state_anchor or not action or not next_state_anchor:
+                self.logger.warning(f"跳过无效轨迹 {idx}: state_anchor={bool(state_anchor)}, action={bool(action)}, next_state_anchor={bool(next_state_anchor)}")
+                continue
+            
+            # 将状态转换为JSON字符串（如果是字典）
+            if isinstance(state_anchor, dict):
+                current_state_str = json.dumps(state_anchor, indent=2, ensure_ascii=False)
+            else:
+                current_state_str = str(state_anchor)
+                
+            if isinstance(next_state_anchor, dict):
+                next_state_str = json.dumps(next_state_anchor, indent=2, ensure_ascii=False)
+            else:
+                next_state_str = str(next_state_anchor)
+
+            if isinstance(state_delta_anchor, dict):
+                state_delta_str = json.dumps(state_delta_anchor, indent=2, ensure_ascii=False)
+            else:
+                state_delta_str = str(state_delta_anchor)
+
+            # 格式化可用动作列表
+            if isinstance(admissible_actions, list) and len(admissible_actions) > 0:
+                # 格式化为列表形式：每行一个动作，前面加 "- "
+                formatted_actions = '\n'.join([f'  - {action}' for action in admissible_actions])
+            elif isinstance(admissible_actions, str):
+                # 如果是字符串，直接使用
+                formatted_actions = admissible_actions
+            else:
+                formatted_actions = '  (no actions available)'
+            
+            # 根据模板类型格式化prompt
+            if prompt_template == BABYAI_INVERSE_DYNAMICS_PROMPT:
+                # BabyAI 模板：只需要 current_state 和 next_state
+                prompt = prompt_template.format(
+                    current_state=current_state_str,
+                    next_state=next_state_str
+                )
+            elif prompt_template == WEBSHOP_INVERSE_DYNAMICS_TEMPLATE:
+                # WebShop 模板：使用 ground-truth state_delta 作为输入
+                prompt = prompt_template.format(
+                    current_state=current_state_str,
+                    state_delta=state_delta_str,
+                    available_actions=formatted_actions
+                )
+            else:
+                # ALF World 模板：需要 task, current_state, available_actions, next_state
+                prompt = prompt_template.format(
+                    task=current_task,
+                    current_state=current_state_str,
+                    available_actions=formatted_actions,
+                    next_state=next_state_str
+                )
+            
+            response = action
+            if idx==0:
+                print(f"轨迹 {idx} 的 prompt:\n{prompt}\nresponse:\n{response}\n{'-'*50}")
+            sft_dataset.append({
+                'prompt': prompt,
+                'response': response,
+                'episode_id': traj.get('episode_id', idx),
+                'step': traj.get('step', 0),
+            })
+        
+        self.logger.info(f"转换完成：{len(sft_dataset)} 条有效数据（共 {len(trajectories)} 条原始轨迹），环境: {env_name or '未知'}")
+        return sft_dataset
+    
+    def _validate_sft_model(self, val_dataloader, val_sft_dataset):
+        """
+        在验证集上评估SFT模型的准确率
+        
+        Args:
+            val_dataloader: 验证集的DataLoader（未使用，保留兼容性）
+            val_sft_dataset: 验证集的SFT格式数据（字典列表，包含prompt和response字段）
+                traj格式: {'prompt': '...', 'response': 'go to sinkbasin 1', 'episode_id': 30, 'step': 0}
+            
+        Returns:
+            float: 验证集上的准确率
+        """
+        self.logger.info(f"[SFT Validation] 开始在验证集上评估模型...")
+        
+        if not self.traj_collector:
+            self.logger.error("[SFT Validation] traj_collector 未初始化，无法进行验证")
+            return 0.0
+        
+        correct_predictions = 0
+        total_predictions = 0
+        
+        try:
+            # 从SFT格式的验证数据中提取prompt和response
+            prompts = []
+            true_actions = []
+            
+            for idx, traj in enumerate(val_sft_dataset):
+                # traj格式: {'prompt': '...', 'response': 'go to sinkbasin 1', 'episode_id': 30, 'step': 0}
+                prompt = traj.get('prompt', '')
+                response = traj.get('response', '')
+                
+                # 跳过无效数据
+                if not prompt or not response:
+                    self.logger.warning(f"[SFT Validation] 跳过无效数据 [{idx}]: prompt={bool(prompt)}, response={bool(response)}")
+                    continue
+                
+                prompts.append(prompt)
+                true_actions.append(response)
+            
+            if len(prompts) == 0:
+                self.logger.warning("[SFT Validation] 没有有效的验证数据")
+                return 0.0
+            
+            self.logger.info(f"[SFT Validation] 准备验证 {len(prompts)} 个样本")
+            
+            # 分批处理验证数据
+            batch_size = self.envs.envs.num_processes # 验证时使用较小的batch size
+            for batch_start in range(0, len(prompts), batch_size):
+                batch_end = min(batch_start + batch_size, len(prompts))
+                
+                batch_prompts = prompts[batch_start:batch_end]
+                batch_true_actions = true_actions[batch_start:batch_end]
+                
+                try:
+                    # 预处理逆动力学batch（直接使用prompt字符串列表）
+                    inverse_dynamics_batch = self.traj_collector.preprocess_inverse_dynamics_batch(batch_prompts)
+                    
+                    # 准备batch_keys和non_tensor_batch_keys（参考rollout_loop.py）
+                    batch_keys_to_pop = ["input_ids", "attention_mask", "position_ids"]
+                    non_tensor_batch_keys_to_pop = []
+                    
+                    batch_inverse_dynamics_input = inverse_dynamics_batch.pop(
+                        batch_keys=batch_keys_to_pop,
+                        non_tensor_batch_keys=non_tensor_batch_keys_to_pop,
+                    )
+                    
+                    # 设置meta_info（参考rollout_loop.py）
+                    batch_inverse_dynamics_input.meta_info = {
+                        "adapter_name": "inverse",
+                        "do_sample": False,  # 使用greedy decoding
+                        "max_new_tokens": 64,
+                        "temperature": 1.0,
+                        "eos_token_id": self.tokenizer.eos_token_id,
+                        "pad_token_id": self.tokenizer.pad_token_id,
+                    }
+                    
+                    # 设置lora_int_id（如果存在）
+                    lora_int_id = getattr(self.actor_rollout_wg, "lora_ids", {}).get("inverse", None)
+                    if lora_int_id is not None:
+                        batch_inverse_dynamics_input.meta_info["lora_int_id"] = lora_int_id
+                    
+                    # 注意：如果prompt中已经包含了admissible_actions信息，可能不需要额外传递
+                    # 如果需要约束解码，可以从prompt中解析admissible_actions，这里暂时不传递
+                    # batch_inverse_dynamics_input.meta_info['admissible_actions'] = batch_admissible_actions
+                    
+                    # pad to be divisible by dp_size
+                    batch_inverse_dynamics_input_padded, pad_size = pad_dataproto_to_divisor(
+                        batch_inverse_dynamics_input, 
+                        self.actor_rollout_wg.world_size
+                    )
+                    
+                    # 使用actor_rollout_wg通过inverse adapter预测action
+                    batch_inverse_dynamics_output_padded = self.actor_rollout_wg.generate_sequences(batch_inverse_dynamics_input_padded)
+                    
+                    # unpad
+                    batch_inverse_dynamics_output = unpad_dataproto(batch_inverse_dynamics_output_padded, pad_size=pad_size)
+                    
+                    # 解码生成的actions
+                    generated_responses = batch_inverse_dynamics_output.batch['responses']
+                    predicted_actions_text = self.tokenizer.batch_decode(generated_responses, skip_special_tokens=True)
+                    
+                    # 比较预测和真实值
+                    for i in range(len(batch_true_actions)):
+                        predicted_action = predicted_actions_text[i].strip()
+                        true_action = batch_true_actions[i].strip()
+                        
+                        # 检查是否匹配
+                        if predicted_action == true_action:
+                            correct_predictions += 1
+                        else:
+                            self.logger.debug(f"预测错误 [{batch_start + i}]: predicted='{predicted_action}', true='{true_action}'")
+                        
+                        total_predictions += 1
+                        
+                except Exception as e:
+                    self.logger.warning(f"[SFT Validation] Batch {batch_start//batch_size} 生成失败: {e}", exc_info=True)
+                    import traceback
+                    traceback.print_exc()
+                    # 如果生成失败，跳过这个batch
+                    continue
+            
+            # 计算准确率
+            accuracy = correct_predictions / total_predictions if total_predictions > 0 else 0.0
+            
+            self.logger.info(f"[SFT Validation] 验证完成:")
+            self.logger.info(f"  - 正确预测: {correct_predictions}")
+            self.logger.info(f"  - 总预测数: {total_predictions}")
+            self.logger.info(f"  - 准确率: {accuracy:.4f}")
+            
+            return accuracy
+            
+        except Exception as e:
+            self.logger.error(f"[SFT Validation] 验证过程出错: {e}", exc_info=True)
+            import traceback
+            traceback.print_exc()
+            return 0.0
+    
+    def export_gen_batch_to_excel(
+            self,
+            gen_batch_output: DataProto,
+            output_path: str,
+    ):
+        """
+        将 gen_batch_output 中的指定字段导出到 Excel 文件
+
+        Args:
+            gen_batch_output: DataProto 对象，包含轨迹数据
+            output_path: Excel 文件输出路径
+        """
+        import pandas as pd
+        import numpy as np
+
+        def safe_to_scalar(val, default=""):
+            """
+            安全地将numpy数组或列表转换为标量值
+            
+            Args:
+                val: 要转换的值（可能是numpy数组、列表或其他类型）
+                default: 如果无法转换时的默认值
+                
+            Returns:
+                转换后的标量值
+            """
+            if val is None:
+                return default
+            
+            # 如果是numpy数组
+            if isinstance(val, np.ndarray):
+                # 检查数组大小
+                if val.size == 0:
+                    return default
+                elif val.size == 1:
+                    # 大小为1的数组可以使用item()
+                    return val.item()
+                else:
+                    # 大小大于1的数组，取第一个元素
+                    return val.flat[0] if val.ndim > 0 else val.item()
+            
+            # 如果是列表
+            if isinstance(val, list):
+                if len(val) == 0:
+                    return default
+                elif len(val) == 1:
+                    return val[0]
+                else:
+                    # 列表有多个元素，返回第一个
+                    return val[0]
+            
+            # 其他类型直接返回
+            return val
+
+        # 获取 batch size
+        batch_size = len(gen_batch_output)
+
+        # 提取 non_tensor_batch 中的数据
+        non_tensor = gen_batch_output.non_tensor_batch
+        batch = gen_batch_output.batch
+
+        # 解码 responses
+        responses_text = self.tokenizer.batch_decode(
+            batch['responses'],
+            skip_special_tokens=True
+        )
+
+        # 准备数据列表
+        data_rows = []
+
+        for i in range(batch_size):
+            row = {}
+
+            # 提取各个字段
+            # prompt
+            if 'prompt' in non_tensor:
+                prompt_val = non_tensor['prompt'][i]
+                if isinstance(prompt_val, (np.ndarray, list)):
+                    prompt_val = safe_to_scalar(prompt_val, default="")
+                row['prompt'] = str(prompt_val) if prompt_val is not None else ""
+            else:
+                row['prompt'] = ""
+
+            # # raw_prompt
+            # if 'raw_prompt' in non_tensor:
+            #     raw_prompt_val = non_tensor['raw_prompt'][i]
+            #     # raw_prompt 可能是列表、字典或其他格式，需要转换为字符串
+            #     if isinstance(raw_prompt_val, (np.ndarray, list)):
+            #         # 如果是列表或数组，尝试转换为字符串
+            #         if hasattr(raw_prompt_val, 'item'):
+            #             raw_prompt_val = raw_prompt_val.item()
+            #         elif isinstance(raw_prompt_val, list):
+            #             # 如果列表包含字典（chat格式），转换为JSON字符串
+            #             try:
+            #                 raw_prompt_val = json.dumps(raw_prompt_val, ensure_ascii=False)
+            #             except:
+            #                 raw_prompt_val = str(raw_prompt_val)
+            #         else:
+            #             raw_prompt_val = str(raw_prompt_val)
+            #     elif isinstance(raw_prompt_val, dict):
+            #         # 如果是字典，转换为JSON字符串
+            #         try:
+            #             raw_prompt_val = json.dumps(raw_prompt_val, ensure_ascii=False)
+            #         except:
+            #             raw_prompt_val = str(raw_prompt_val)
+            #     row['raw_prompt'] = str(raw_prompt_val) if raw_prompt_val is not None else ""
+            # else:
+            #     row['raw_prompt'] = ""
+
+            # goal
+            if 'goal' in non_tensor:
+                goal_val = non_tensor['goal'][i]
+                if isinstance(goal_val, (np.ndarray, list)):
+                    goal_val = safe_to_scalar(goal_val, default="")
+                row['goal'] = str(goal_val) if goal_val is not None else ""
+            else:
+                row['goal'] = ""
+
+            # current_state
+            if 'current_state' in non_tensor:
+                current_state_val = non_tensor['current_state'][i]
+                if isinstance(current_state_val, (np.ndarray, list)):
+                    current_state_val = safe_to_scalar(current_state_val, default="")
+                row['current_state'] = str(current_state_val) if current_state_val is not None else ""
+            else:
+                row['current_state'] = ""
+
+            # admissible_actions
+            if 'admissible_actions' in non_tensor:
+                admissible_actions_val = non_tensor['admissible_actions'][i]
+                if isinstance(admissible_actions_val, (np.ndarray, list)):
+                    # 如果是数组或列表，转换为列表
+                    if isinstance(admissible_actions_val, np.ndarray):
+                        admissible_actions_val = admissible_actions_val.tolist()
+                    # 如果是列表，转换为字符串表示
+                    if isinstance(admissible_actions_val, list):
+                        row['admissible_actions'] = ', '.join(str(a) for a in admissible_actions_val)
+                    else:
+                        row['admissible_actions'] = str(
+                            admissible_actions_val) if admissible_actions_val is not None else ""
+                else:
+                    row['admissible_actions'] = str(admissible_actions_val) if admissible_actions_val is not None else ""
+            else:
+                row['admissible_actions'] = ""
+
+            # next_state_gt
+            if 'next_state_gt' in non_tensor:
+                next_state_gt_val = non_tensor['next_state_gt'][i]
+                if isinstance(next_state_gt_val, (np.ndarray, list)):
+                    next_state_gt_val = safe_to_scalar(next_state_gt_val, default="")
+                row['next_state_gt'] = str(next_state_gt_val) if next_state_gt_val is not None else ""
+            else:
+                row['next_state_gt'] = ""
+
+            # action
+            if 'action' in non_tensor:
+                action_val = non_tensor['action'][i]
+                if isinstance(action_val, (np.ndarray, list)):
+                    action_val = safe_to_scalar(action_val, default="")
+                row['action'] = str(action_val) if action_val is not None else ""
+            else:
+                row['action'] = ""
+            
+            #   predicted_action
+            if 'predicted_action' in non_tensor:
+                predicted_action_val = non_tensor['predicted_action'][i]
+                if isinstance(predicted_action_val, (np.ndarray, list)):
+                    predicted_action_val = safe_to_scalar(predicted_action_val, default="")
+                row['predicted_action'] = str(predicted_action_val) if predicted_action_val is not None else ""
+            else:
+                row['predicted_action'] = ""
+
+            # predicted_next_state
+            if 'predicted_changed_next_states' in non_tensor:
+                predicted_next_state_val = non_tensor['predicted_changed_next_states'][i]
+                if isinstance(predicted_next_state_val, (np.ndarray, list)):
+                    predicted_next_state_val = safe_to_scalar(predicted_next_state_val, default="")
+                row['predicted_next_state'] = str(predicted_next_state_val) if predicted_next_state_val is not None else ""
+            else:
+                row['predicted_next_state'] = ""
+
+            # responses_text (从 batch 中解码得到)
+            if i < len(responses_text):
+                row['responses_text'] = responses_text[i]
+            else:
+                row['responses_text'] = ""
+
+            #success
+            if 'success' in non_tensor:
+                success_val = non_tensor['success'][i]
+                if isinstance(success_val, (np.ndarray, list)):
+                    success_val = safe_to_scalar(success_val, default="")
+                row['success'] = str(success_val) if success_val is not None else ""
+            else:
+                row['success'] = ""
+
+            # format_reward_flags
+            if 'format_reward_flags' in non_tensor:
+                format_reward_val = non_tensor['format_reward_flags'][i]
+                if isinstance(format_reward_val, (np.ndarray, list)):
+                    format_reward_val = safe_to_scalar(format_reward_val, default=None)
+                try:
+                    row['format_reward_flags'] = float(format_reward_val) if format_reward_val is not None else ""
+                except (ValueError, TypeError):
+                    row['format_reward_flags'] = str(format_reward_val) if format_reward_val is not None else ""
+            else:
+                row['format_reward_flags'] = ""
+
+            # task_progress_rewards
+            if 'task_progress_rewards' in non_tensor:
+                task_progress_val = non_tensor['task_progress_rewards'][i]
+                if isinstance(task_progress_val, (np.ndarray, list)):
+                    task_progress_val = safe_to_scalar(task_progress_val, default=None)
+                try:
+                    row['task_progress_rewards'] = float(task_progress_val) if task_progress_val is not None else ""
+                except (ValueError, TypeError):
+                    row['task_progress_rewards'] = str(task_progress_val) if task_progress_val is not None else ""
+            else:
+                row['task_progress_rewards'] = ""
+
+            # inverse_dynamics_confidence
+            if 'inverse_dynamics_confidence' in non_tensor:
+                inverse_confidence_val = non_tensor['inverse_dynamics_confidence'][i]
+                if isinstance(inverse_confidence_val, (np.ndarray, list)):
+                    inverse_confidence_val = safe_to_scalar(inverse_confidence_val, default=None)
+                try:
+                    row['inverse_dynamics_confidence'] = float(inverse_confidence_val) if inverse_confidence_val is not None else ""
+                except (ValueError, TypeError):
+                    row['inverse_dynamics_confidence'] = str(inverse_confidence_val) if inverse_confidence_val is not None else ""
+            else:
+                row['inverse_dynamics_confidence'] = ""
+
+            # prediction_rewards
+            if 'prediction_rewards' in non_tensor:
+                prediction_reward_val = non_tensor['prediction_rewards'][i]
+                if isinstance(prediction_reward_val, (np.ndarray, list)):
+                    prediction_reward_val = safe_to_scalar(prediction_reward_val, default=None)
+                try:
+                    row['prediction_rewards'] = float(prediction_reward_val) if prediction_reward_val is not None else ""
+                except (ValueError, TypeError):
+                    row['prediction_rewards'] = str(prediction_reward_val) if prediction_reward_val is not None else ""
+            else:
+                row['prediction_rewards'] = ""
+
+            # inverse_dynamics_prompts
+            if 'inverse_dynamics_prompts' in non_tensor:
+                inverse_dynamics_prompts_val = non_tensor['inverse_dynamics_prompts'][i]
+                if isinstance(inverse_dynamics_prompts_val, (np.ndarray, list)):
+                    inverse_dynamics_prompts_val = safe_to_scalar(inverse_dynamics_prompts_val, default="")
+                row['inverse_dynamics_prompts'] = str(inverse_dynamics_prompts_val) if inverse_dynamics_prompts_val is not None else ""
+            else:
+                row['inverse_dynamics_prompts'] = ""
+
+            # additional_advantages (从batch.batch中获取，维度是batch_size*response_length，只取第一个值)
+            if 'additional_advantages' in batch:
+                additional_advantages_tensor = batch['additional_advantages']
+                if isinstance(additional_advantages_tensor, torch.Tensor):
+                    # 取每个样本的第一个值 (additional_advantages[i, 0])
+                    if i < additional_advantages_tensor.shape[0]:
+                        additional_advantages_val = additional_advantages_tensor[i, 0].detach().cpu().item()
+                        row['additional_advantages'] = float(additional_advantages_val)
+                    else:
+                        row['additional_advantages'] = ""
+                else:
+                    row['additional_advantages'] = ""
+            else:
+                row['additional_advantages'] = ""
+
+            # episode_lengths (从non_tensor_batch中获取)
+            if 'episode_lengths' in non_tensor:
+                episode_lengths_val = non_tensor['episode_lengths'][i]
+                if isinstance(episode_lengths_val, (np.ndarray, list)):
+                    episode_lengths_val = safe_to_scalar(episode_lengths_val, default=None)
+                try:
+                    row['episode_lengths'] = float(episode_lengths_val) if episode_lengths_val is not None else ""
+                except (ValueError, TypeError):
+                    row['episode_lengths'] = str(episode_lengths_val) if episode_lengths_val is not None else ""
+            else:
+                row['episode_lengths'] = ""
+
+            # uid (从non_tensor_batch中获取)
+            if 'uid' in non_tensor:
+                uid_val = non_tensor['uid'][i]
+                if isinstance(uid_val, (np.ndarray, list)):
+                    uid_val = safe_to_scalar(uid_val, default="")
+                row['uid'] = str(uid_val) if uid_val is not None else ""
+            else:
+                row['uid'] = ""
+
+            # traj_uid (从non_tensor_batch中获取)
+            if 'traj_uid' in non_tensor:
+                traj_uid_val = non_tensor['traj_uid'][i]
+                if isinstance(traj_uid_val, (np.ndarray, list)):
+                    traj_uid_val = safe_to_scalar(traj_uid_val, default="")
+                row['traj_uid'] = str(traj_uid_val) if traj_uid_val is not None else ""
+            else:
+                row['traj_uid'] = ""
+
+            # step_group_uids (从non_tensor_batch中获取)
+            if 'step_group_uids' in non_tensor:
+                step_group_uids_val = non_tensor['step_group_uids'][i]
+                if isinstance(step_group_uids_val, (np.ndarray, list)):
+                    step_group_uids_val = safe_to_scalar(step_group_uids_val, default="")
+                row['step_group_uids'] = str(step_group_uids_val) if step_group_uids_val is not None else ""
+            else:
+                row['step_group_uids'] = ""
+
+            # step_rewards (从batch.batch中获取，维度是batch_size，取第i个值)
+            if 'step_rewards' in batch:
+                step_rewards_tensor = batch['step_rewards']
+                if isinstance(step_rewards_tensor, torch.Tensor):
+                    # step_rewards 是一维 tensor，直接取第i个值
+                    if i < step_rewards_tensor.shape[0]:
+                        step_rewards_val = step_rewards_tensor[i].detach().cpu().item()
+                        row['step_rewards'] = float(step_rewards_val)
+                    else:
+                        row['step_rewards'] = ""
+                else:
+                    row['step_rewards'] = ""
+            else:
+                row['step_rewards'] = ""
+
+            # step_advantages (从batch.batch中获取，维度是batch_size*response_length，取第一个值)
+            if 'step_advantages' in batch:
+                step_advantages_tensor = batch['step_advantages']
+                if isinstance(step_advantages_tensor, torch.Tensor):
+                    # 取每个样本的第一个值 (step_advantages[i, 0])
+                    if i < step_advantages_tensor.shape[0]:
+                        step_advantages_val = step_advantages_tensor[i, 0].detach().cpu().item()
+                        row['step_advantages'] = float(step_advantages_val)
+                    else:
+                        row['step_advantages'] = ""
+                else:
+                    row['step_advantages'] = ""
+            else:
+                row['step_advantages'] = ""
+
+            data_rows.append(row)
+
+        # 创建 DataFrame
+        df = pd.DataFrame(data_rows)
+        
+        # 如果存在原始索引，根据原始索引恢复顺序
+        if 'original_indices' in non_tensor:
+            try:
+                original_indices = non_tensor['original_indices']
+                # 确保 original_indices 是 numpy 数组
+                if isinstance(original_indices, np.ndarray):
+                    # 创建排序索引：根据 original_indices 的值排序
+                    # 这样可以将数据恢复到原始顺序
+                    sort_indices = np.argsort(original_indices)
+                    df = df.iloc[sort_indices].reset_index(drop=True)
+                    self.logger.info(f"已根据原始索引恢复数据顺序（共 {len(df)} 行）")
+            except Exception as e:
+                self.logger.warning(f"恢复原始顺序时出错: {e}，将使用当前顺序")
+
+        # 确保列的顺序
+        columns_order = [
+            'prompt',
+            'goal',
+            'inverse_dynamics_prompts',
+            'current_state',
+            'admissible_actions',
+            'next_state_gt',
+            'action',
+            'predicted_action',
+            'predicted_next_state',
+            'responses_text',
+            'success',
+            'format_reward_flags',
+            'task_progress_rewards',
+            'prediction_rewards',
+            'step_rewards',
+            'step_advantages',
+            'additional_advantages',
+            'episode_lengths',
+            'uid',
+            'traj_uid',
+            'step_group_uids',
+            'inverse_dynamics_confidence'
+        ]
+
+        # 只保留存在的列
+        existing_columns = [col for col in columns_order if col in df.columns]
+        df = df[existing_columns]
+
+        # 导出到 Excel
+        df.to_excel(output_path, index=False, engine='openpyxl')
+        self.logger.info(f"数据已导出到: {output_path}")
+        self.logger.info(f"共导出 {len(df)} 行数据，{len(df.columns)} 列")
+
+        return df
+
+
+    # # 在 fit 方法中调用
+    # self.export_gen_batch_to_excel(
+    #     gen_batch_output=gen_batch_output,
+    #     output_path=f"output_step_{self.global_steps}.xlsx"
+    # )

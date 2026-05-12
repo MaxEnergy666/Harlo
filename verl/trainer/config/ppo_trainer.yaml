@@ -19,13 +19,13 @@ data:
   image_key: images
   video_key: videos
   trust_remote_code: False  # main_ppo will check this config to determine whether to use remote code for tokenizer
-  apply_chat_template_kwargs: {}
   custom_cls:
       path: null
       name: null
 
 actor_rollout_ref:
   hybrid_engine: True
+  use_inverse_dynamics: ${algorithm.use_inverse_dynamics}
   model:
     path: ~/models/deepseek-llm-7b-chat
     use_shm: False
@@ -41,6 +41,8 @@ actor_rollout_ref:
     use_fused_kernels: False
     trust_remote_code: False
   actor:
+    state_prediction_enable: ${algorithm.state_prediction_enable}
+    state_prediction_loss_coef: ${algorithm.state_prediction_loss_coef}  # 状态预测损失的权重
     strategy: fsdp  # [fsdp, fsdp2], This is for backward-compatibility
     ppo_mini_batch_size: 256
     ppo_micro_batch_size: null # will be deprecated, use ppo_micro_batch_size_per_gpu
@@ -55,7 +57,7 @@ actor_rollout_ref:
     clip_ratio_c: 3.0 # lower bound of the value for Dual-clip PPO from https://arxiv.org/pdf/1912.09729
     loss_agg_mode: "token-mean" # / "seq-mean-token-sum" / "seq-mean-token-mean"
     entropy_coeff: 0.001
-    use_invalid_action_penalty: True
+    use_invalid_action_penalty: False
     invalid_action_penalty_coef: 0.1
     use_kl_loss: False # True for GRPO
     use_torch_compile: True # False to disable torch compile
@@ -68,6 +70,8 @@ actor_rollout_ref:
       loss_mode: "vanilla"
     checkpoint:
       contents: ['model', 'optimizer', 'extra']  # with 'hf_model' you can save whole model as hf format, now only use sharded model checkpoint to save space
+      save_lora_only: False   # True: 只保存 LoRA 参数（不保存 base model / optimizer / extra）
+      load_lora_only: False   # True: 只加载 LoRA，不加载完整 model/optimizer/inverse_optimizer；False: 若有完整 ckpt 先加载，再加载 lora_adapter 和 inverse_optimizer
     optim:
       lr: 1e-6
       lr_warmup_steps: -1 # Prioritized. Negative values mean delegating to lr_warmup_steps_ratio.
@@ -86,6 +90,26 @@ actor_rollout_ref:
       offload_policy: False # only for fsdp2, offload param\grad\optimizer during train
       reshard_after_forward: True # only for fsdp2, [True, False, int between 1 and fsdp_size]
       fsdp_size: -1
+  inverse_dynamics:
+    # inverse adapter专用超参（未设置则复用上面的actor LoRA配置）
+    inverse_lora_rank: 64
+    inverse_lora_alpha: 64
+    inverse_target_modules: all-linear
+    # 冷启动外来模型路径（用于加载预训练的inverse adapter权重）
+    # 如果设置，将在init_model时加载该路径下的inverse adapter权重到当前inverse adapter
+    inverse_cold_start_path: /root/autodl-tmp/liuxc/Verl-agent-Reverse/checkpoints/babyai_inverse_dynamics/global_step_393
+    optim:
+      lr: 1e-6
+      lr_warmup_steps: -1 # Prioritized. Negative values mean delegating to lr_warmup_steps_ratio.
+      lr_warmup_steps_ratio: 0.  # the total steps will be injected during runtime
+      min_lr_ratio: 0.0   # only used with cosine lr scheduler, default to 0.0
+      num_cycles: 0.5     # only used with cosine lr scheduler, default to 0.5
+      warmup_style: constant  # select from constant/cosine
+      total_training_steps: -1  # must be override by program
+      weight_decay: 0.01
+    use_cold_start: False # 是否使用冷启动训练
+    load_from_checkpoint: True  # 是否在初始化时从检查点加载模型（如果为True，将从checkpoint_path加载）
+    checkpoint_path: /root/autodl-tmp/qiongfang/Verl-agent-Reverse/checkpoints/babyai_inverse_dynamics/global_step_393  # 检查点路径，如果为null则使用model.path作为检查点路径
   ref:
     strategy: fsdp
     fsdp_config:
@@ -102,6 +126,7 @@ actor_rollout_ref:
     ulysses_sequence_parallel_size: ${actor_rollout_ref.actor.ulysses_sequence_parallel_size} # sp size
   rollout:
     name: vllm
+    use_constrained_decoding: False # 是否使用约束解码生成action
     mode: sync # sync: LLM, async: AsyncLLM
     chat_scheduler: null # async chat scheduler, e.g examples.ppo_trainer.naive_chat_scheduler.NaiveChatCompletionScheduler
     temperature: 1.0
@@ -128,6 +153,11 @@ actor_rollout_ref:
     log_prob_max_token_len_per_gpu: ${actor_rollout_ref.actor.ppo_max_token_len_per_gpu}
     disable_log_stats: True
     enable_chunked_prefill: True # may get higher throughput when set to True. When activated, Please increase max_num_batched_tokens or decrease max_model_len.
+    # vLLM 多LoRA配置：允许 actor + inverse adapter 共存
+    lora_ids:
+      actor: 1
+      inverse: 2
+    lora_max_loras: 2
     # for hf rollout
     do_sample: True
     # number of responses (i.e. num sample times)
@@ -135,6 +165,8 @@ actor_rollout_ref:
     engine_kwargs: # inference engine parameters
       vllm:
         swap_space: null # null means "use the engine default value" (usually 4 GB), setting it to, e.g., 32 means 32 GB
+        # compilation_config: # CUDA graph compilation config - commented out to use vLLM default (more shapes)
+        #   cudagraph_capture_sizes: [1024, 1016, 1008, 1000, 992, 984, 976, 968, 960, 952, 944, 936, 928, 920, 912, 904, 896, 888, 880, 872, 864, 856, 848, 840, 832, 824, 816, 808, 800, 792, 784, 776, 768, 760, 752, 744, 736, 728, 720, 712, 704, 696, 688, 680, 672, 664, 656, 648, 640, 632, 624, 616, 608, 600, 592, 584, 576, 568, 560, 552, 544, 536, 528, 520, 512, 504, 496, 488, 480, 472, 464, 456, 448, 440, 432, 424, 416, 408, 400, 392, 384, 376, 368, 360, 352, 344, 336, 328, 320, 312, 304, 296, 288, 280, 272, 264, 256, 248, 240, 232, 224, 216, 208, 200, 192, 184, 176, 168, 160, 152, 144, 136, 128, 120, 112, 104, 96, 88, 80, 72, 64, 56, 48, 40, 32, 24, 16, 8,4, 2]
       sglang:
         attention_backend: null # null means use the engine default value, available options: flashinfer, triton, flashmla
     val_kwargs:
@@ -231,10 +263,152 @@ custom_reward_function:
   path: null
   name: compute_score
 
+inverse_dynamics:
+  use_separate_model: False  # false=复用Actor, true=独立Worker
+  use_inverse_weight: False #是否使用逆动力学log概率权重进行修正
+  use_cold_start: False # 是否使用冷启动训练
+  inverse_cold_start_path: /root/autodl-tmp/qiongfang/Verl-agent-Reverse/checkpoints/babyai_inverse_dynamics/global_step_393
+  # 模型加载配置（仅当 use_separate_model=true 时生效）
+  load_from_checkpoint: False  # 是否在初始化时从检查点加载模型（如果为True，将从checkpoint_path加载）
+  checkpoint_path: null  # 检查点路径，如果为null则使用model.path作为检查点路径
+  # 如果 use_separate_model=false，以下配置用于在Actor中添加逆动力学功能
+  share_actor_backbone: True  # 是否共享Actor的backbone
+  rollout_n: ${actor_rollout_ref.rollout.n}
+  strategy: fsdp # [fsdp, fsdp2]
+  optim:
+    lr: 1e-5
+    lr_warmup_steps_ratio: 0.  # the total steps will be injected during runtime
+    min_lr_ratio: null   # only useful for warmup with cosine
+    warmup_style: constant  # select from constant/cosine
+    total_training_steps: -1  # must be override by program
+    weight_decay: 0.01
+  model:
+    path: /root/autodl-tmp/xinzhi/Verl-agent-Reverse/checkpoints/inverse_dynamics/global_step_207
+    use_shm: False
+    tokenizer_path: ${actor_rollout_ref.model.path}
+    override_config: { }
+    external_lib: ${actor_rollout_ref.model.external_lib}
+    enable_gradient_checkpointing: True
+    enable_activation_offload: False
+    use_remove_padding: False
+    trust_remote_code: ${actor_rollout_ref.model.trust_remote_code}
+    fsdp_config:
+      param_offload: False
+      optimizer_offload: False
+      offload_policy: False # only for fsdp2, offload param\grad\optimizer during train
+      reshard_after_forward: True # only for fsdp2, [True, False, int between 1 and fsdp_size]
+      wrap_policy:
+        # transformer_layer_cls_to_wrap: None
+        min_num_params: 0
+      fsdp_size: -1
+    lora_rank: 0  # Set to positive value to enable LoRA (e.g., 32)
+    lora_alpha: 16  # LoRA scaling factor
+    target_modules: all-linear  # all-linear or [q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj]
+  ppo_mini_batch_size: ${actor_rollout_ref.actor.ppo_mini_batch_size}
+  ppo_micro_batch_size: null # will be deprecated, use ppo_micro_batch_size_per_gpu
+  ppo_micro_batch_size_per_gpu: null
+  forward_micro_batch_size: ${critic.ppo_micro_batch_size}
+  forward_micro_batch_size_per_gpu: ${critic.ppo_micro_batch_size_per_gpu}
+  use_dynamic_bsz: ${actor_rollout_ref.actor.use_dynamic_bsz}
+  ppo_max_token_len_per_gpu: 32768 # (${actor_rollout_ref.actor.ppo_max_token_len_per_gpu}) * 2
+  forward_max_token_len_per_gpu: ${critic.ppo_max_token_len_per_gpu}
+  ulysses_sequence_parallel_size: 1 # sp size
+  ppo_epochs: ${actor_rollout_ref.actor.ppo_epochs}
+  shuffle: ${actor_rollout_ref.actor.shuffle}
+  grad_clip: 1.0
+  cliprange_value: 0.5
+  # 冷启动配置（在训练第1步时执行）
+  cold_start:
+    # 预先收集的轨迹数据路径（可选，如果为null则从第1步的gen_batch_output收集）
+    # 示例: "cold_start/alfworld_trajectories.json"
+    input_json: null
+    # 验证集比例
+    val_ratio: 0.1
+    # 冷启动训练的epoch数
+    num_epochs: 1
+    # 冷启动专用的batch size配置（用于避免OOM，支持大批量数据训练）
+    mini_batch_size: 4   # DataLoader的batch size（默认4，可根据GPU内存调整：2-8之间）
+    micro_batch_size: 2  # 训练时的micro batch size（默认2，可根据GPU内存调整：1-4之间）
+  loss_agg_mode: ${actor_rollout_ref.actor.loss_agg_mode}
+  checkpoint:
+    contents: ['model', 'optimizer', 'extra']  # with 'hf_model' you can save whole model as hf format, now only use sharded model checkpoint to save space
+  rollout:
+    name: hf  # 使用 hf 避免与 actor_rollout 的 vllm 实例冲突
+    mode: sync # sync: LLM, async: AsyncLLM
+    chat_scheduler: null # async chat scheduler, e.g examples.ppo_trainer.naive_chat_scheduler.NaiveChatCompletionScheduler
+    temperature: 1.0
+    top_k: 0 # 0 for hf rollout, -1 for vllm rollout
+    top_p: 1
+    use_fire_sampling: False # https://arxiv.org/abs/2410.21236
+    prompt_length: ${data.max_prompt_length}  # not use for opensource
+    response_length: ${data.max_response_length}
+    # for vllm rollout
+    dtype: bfloat16 # should align with FSDP
+    gpu_memory_utilization: 0.5
+    ignore_eos: False
+    enforce_eager: True
+    free_cache_engine: True
+    load_format: dummy_dtensor  # safetensors (for huge model, and set use_shm=True); dummy_dtensor: randomly init model weight
+    layered_summon: False # for huge model, layered summon can save memory (prevent OOM) but make it slower
+    tensor_model_parallel_size: 2
+    max_num_batched_tokens: 8192
+    max_model_len: null
+    max_num_seqs: 1024
+    log_prob_micro_batch_size: null # will be deprecated, use log_prob_micro_batch_size_per_gpu
+    log_prob_micro_batch_size_per_gpu: null
+    log_prob_use_dynamic_bsz: ${actor_rollout_ref.actor.use_dynamic_bsz}
+    log_prob_max_token_len_per_gpu: ${actor_rollout_ref.actor.ppo_max_token_len_per_gpu}
+    disable_log_stats: True
+    enable_chunked_prefill: True # may get higher throughput when set to True. When activated, Please increase max_num_batched_tokens or decrease max_model_len.
+    # for hf rollout
+    do_sample: True
+    # number of responses (i.e. num sample times)
+    n: 1 # > 1 for grpo
+    engine_kwargs: # inference engine parameters
+      vllm:
+        swap_space: null # null means "use the engine default value" (usually 4 GB), setting it to, e.g., 32 means 32 GB
+      sglang:
+        attention_backend: null # null means use the engine default value, available options: flashinfer, triton, flashmla
+    val_kwargs:
+      # sampling parameters for validation
+      top_k: -1 # 0 for hf rollout, -1 for vllm rollout
+      top_p: 1.0
+      temperature: 0
+      n: 1
+      do_sample: False # default eager for validation
+    multi_turn:
+      enable: False  # set to True for multi-turn tool interaction tasks; should set rollout.name to sglang as well
+      max_turns: null  # null for no limit (default max_length // 3)
+      tool_config_path: null  # null for no tool
+      format: chatml  # chatml, more formats will be supported in the future
+
+
+
 algorithm:
-  gamma: 0.95
+  gamma: 1.0
   lam: 1.0
+  state_prediction_enable: True
+  state_prediction_loss_coef: 0.1  # 状态预测损失的权重
+  pred_state_reward_choose: match  # 状态预测奖励计算方式：similarity（相似度计算）或 full_match（完全匹配）或 match（只匹配改变的状态）
+  use_inverse_dynamics: False
+  train_inverse_dynamics: True  # 是否在 PPO 训练中同时训练逆动力学模型
   adv_estimator: gae
+  # SFT 自监督训练配置（用于逆动力学模型训练）
+  sft:
+    enable: true  # 是否启用阶段性SFT更新
+    update_freq: 1  # 每隔多少PPO step进行一次SFT更新
+    mini_batch_size: 64  # SFT mini batch size
+    micro_batch_size: 8  # SFT micro batch size per gpu
+    num_epochs: 1  # 每次SFT更新的epoch数
+    data_cache_path: null  # SFT数据缓存路径，null表示使用默认路径
+    reset_after_update: False  # SFT更新后是否清空buffer
+    buffer_max_size: 64000  # SFT buffer 最大容量
+    buffer_sample_size: 1024  # 每次SFT更新时从buffer中采样的数量
+  # 调试用：gen_batch缓存配置（用于跳过耗时的轨迹收集）
+  debug:
+    gen_batch_cache_enable: False  # 是否启用gen_batch缓存（调试用）
+    gen_batch_cache_path: null  # gen_batch缓存路径，null表示使用默认路径
+    export_gen_batch_excel_freq: 15  # 每隔多少 global_steps 导出一次 gen_batch_output 到 data_out/*.xlsx；<=0 关闭
   norm_adv_by_std_in_grpo: True
   use_kl_in_reward: False
   kl_penalty: kl  # how to estimate kl divergence
@@ -252,6 +426,8 @@ algorithm:
     mode: "mean_norm" # "mean_norm" or "mean_std_norm"
     enable_similarity: False # whether to use similarity-based anchor state grouping in GiGPO (supported for text-only tasks)
     similarity_thresh: 0.95 # similarity threshold for GiGPO (0.0, 1.0)
+    format_reward_weight: 0.1 # weight for format reward (格式奖励权重)
+    prediction_reward_weight: 0 # weight for prediction reward (预测奖励权重)
   filter_groups: # DAPO from https://arxiv.org/abs/2503.14476
     enable: False
     max_num_gen_batches: 10
@@ -314,8 +490,3 @@ env:
   webshop:
     use_small: True
     human_goals: False
-  sciworld:
-    task_idx: "all" 
-    jar_path: null  # ScienceWorld jar 文件路径，null 表示使用内置
-    simplification_str: ""  # 简化选项
-    env_step_limit: 100

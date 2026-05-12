@@ -85,16 +85,11 @@ def process_image(image, max_pixels: int = 2048 * 2048, min_pixels: int = 256 * 
 
 def adjust_batch(config, data: DataProto, mode="copy") -> DataProto:
     world_size = config.trainer.n_gpus_per_node * config.trainer.nnodes
+    size_divisor_ref = config.actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu * world_size
     size_divisor_rollout = config.actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu * world_size
-    if config.algorithm.use_kl_in_reward or config.actor_rollout_ref.actor.use_kl_loss:
-        size_divisor_ref = config.actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu * world_size
-    else:
-        size_divisor_ref = size_divisor_rollout
-    if "multi_modal_inputs" in data.non_tensor_batch:
-        size_divisor_actor = config.actor_rollout_ref.actor.ppo_mini_batch_size
-    else:
-        size_divisor_actor = config.actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu * world_size
-    size_divisor = np.lcm.reduce(np.array([size_divisor_ref, size_divisor_rollout, size_divisor_actor])).item()
+    size_divisor_actor1 = config.actor_rollout_ref.actor.ppo_mini_batch_size
+    size_divisor_actor2 = config.actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu * world_size
+    size_divisor = np.lcm.reduce(np.array([size_divisor_ref, size_divisor_rollout, size_divisor_actor1,size_divisor_actor2])).item()
 
     # check if the batch size is divisible by the dp size, if not, delete the last few samples to make it divisible
     bs = len(data)
@@ -120,8 +115,7 @@ def adjust_batch(config, data: DataProto, mode="copy") -> DataProto:
         del data
     elif mode == "copy":
         to_add = size_divisor - remainder
-        # Use replace=True to allow sampling more than population when to_add > bs
-        dup_indices = np.random.choice(bs, to_add, replace=True)
+        dup_indices = np.random.choice(bs, to_add, replace=False)
         dup_proto = data.select_idxs(dup_indices)
 
         adjusted_batch = DataProto.concat([data, dup_proto])

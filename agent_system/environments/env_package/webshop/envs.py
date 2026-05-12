@@ -16,12 +16,6 @@
 import ray
 import gym
 import numpy as np
-import json
-import os
-from pathlib import Path
-
-USE_LOW_SUCCESS_TASKS = True  # 是否只使用低成功率任务
-LOW_SUCCESS_TASKS_FILE = "low_success_tasks_50pct.json"  # 低成功率任务列表文件
 
 # -----------------------------------------------------------------------------
 # Ray remote worker actor -----------------------------------------------------
@@ -48,6 +42,10 @@ class WebshopWorker:
         obs, reward, done, info = self.env.step(action)
         info = dict(info or {})  # make a *copy* so we can mutate safely
         info['available_actions'] = self.env.get_available_actions()
+        if 'state_json' not in info:
+            info['state_json'] = self.env.get_state_json()
+        if 'state_delta' not in info:
+            info['state_delta'] = {}
         info['task_score'] = reward
 
         # Redefine reward. We only use rule-based reward - win for 10, lose for 0.
@@ -65,6 +63,8 @@ class WebshopWorker:
         obs, info = self.env.reset(session=idx)
         info = dict(info or {})
         info['available_actions'] = self.env.get_available_actions()
+        info['state_json'] = self.env.get_state_json()
+        info['state_delta'] = {}
         info['won'] = False
         return obs, info
     
@@ -146,11 +146,6 @@ class WebshopMultiProcessEnv(gym.Env):
 
         if not self.is_train:
             self.goal_idxs = range(500)
-        elif USE_LOW_SUCCESS_TASKS and os.path.exists(LOW_SUCCESS_TASKS_FILE):
-            with open(LOW_SUCCESS_TASKS_FILE, 'r') as f:
-                low_success_data = json.load(f)
-            self.goal_idxs = [item['goal_index'] for item in low_success_data]
-            print(f"[WebshopMultiProcessEnv] Using low success tasks: {len(self.goal_idxs)} tasks")
         else:
             self.goal_idxs = range(500, len(goals))
             
@@ -183,23 +178,9 @@ class WebshopMultiProcessEnv(gym.Env):
 
         return obs_list, reward_list, done_list, info_list
 
-    def reset(self, fixed_indices=None):
-        """
-        Reset the environment.
-        
-        Args:
-            fixed_indices: Optional list of goal indices to use. If provided, 
-                          these indices will be used instead of random selection.
-                          Used for ablation study to ensure same tasks across rollouts.
-        """
-        if fixed_indices is not None:
-            # Use provided fixed indices (for ablation study)
-            idx = fixed_indices
-            print(f"[WebshopMultiProcessEnv] Using fixed goal indices: {idx}")
-        else:
-            # Randomly select goal indices
-            idx = self._rng.choice(self.goal_idxs, size=self.env_num, replace=False)
-            idx = np.repeat(idx, self.group_n).tolist()
+    def reset(self):
+        idx = self._rng.choice(self.goal_idxs, size=self.env_num, replace=False)
+        idx = np.repeat(idx, self.group_n).tolist()
 
         # Send reset commands to all workers
         futures = []
@@ -214,7 +195,7 @@ class WebshopMultiProcessEnv(gym.Env):
             obs_list.append(obs)
             info_list.append(info)
 
-        return obs_list, info_list, idx
+        return obs_list, info_list
 
     # ------------------------------------------------------------------
     # Convenience helpers ----------------------------------------------

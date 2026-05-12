@@ -21,11 +21,10 @@ class EpisodeRewardManager:
     """The reward manager.
     """
 
-    def __init__(self, tokenizer, num_examine, normalize_by_length=False, discount_gamma=1.0) -> None:
+    def __init__(self, tokenizer, num_examine, normalize_by_length=False) -> None:
         self.tokenizer = tokenizer
         self.num_examine = num_examine  # the number of batches of decoded responses to print to the console
         self.normalize_by_length = normalize_by_length
-        self.discount_gamma = discount_gamma  # discount factor for episode length, < 1.0 encourages shorter trajectories
 
     def __call__(self, data: DataProto, return_dict=False):
         """We will expand this function gradually based on the available datasets"""
@@ -77,12 +76,6 @@ class EpisodeRewardManager:
                 score = episode_rewards / episode_lengths
             else:
                 score = episode_rewards
-
-            # Apply discount factor to encourage shorter episodes
-            # gamma < 1.0 will penalize longer trajectories
-            if self.discount_gamma < 1.0 and episode_lengths > 0:
-                score = score * (self.discount_gamma ** (episode_lengths - 1))
-
             reward_tensor[i, valid_response_length - 1] = torch.tensor(score, dtype=torch.float32, device=prompt_ids.device)
 
             if data_source not in already_print_data_sources:

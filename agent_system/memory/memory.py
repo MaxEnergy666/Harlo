@@ -38,11 +38,6 @@ class SimpleMemory(BaseMemory):
         self.batch_size = batch_size
         self.keys = None
 
-    def reset_env(self, env_idx: int):
-        """Reset memory for a specific environment index."""
-        if self._data is not None and 0 <= env_idx < self.batch_size:
-            self._data[env_idx].clear()
-
     def store(self, record: Dict[str, List[Any]]):
         """
         Store a new record (one step of history) for each environment instance.

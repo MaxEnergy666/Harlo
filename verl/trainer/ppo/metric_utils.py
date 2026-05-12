@@ -84,8 +84,6 @@ def compute_data_metrics(batch: DataProto, use_critic: bool = True) -> Dict[str,
     and sequence lengths from a batch of data. It provides statistical information (mean, max, min)
     for each metric category.
 
-    For planner-executor architecture, it also computes separate metrics for planner and executor agents.
-
     Args:
         batch: A DataProto object containing batch data with token-level scores, rewards, advantages, etc.
         use_critic: Whether to include critic-specific metrics. Defaults to True.
@@ -100,13 +98,6 @@ def compute_data_metrics(batch: DataProto, use_critic: bool = True) -> Dict[str,
             - critic/vf_explained_var: Explained variance of the value function (if use_critic=True)
             - response_length/mean, max, min, clip_ratio: Statistics about response lengths
             - prompt_length/mean, max, min, clip_ratio: Statistics about prompt lengths
-            - For planner-executor architecture:
-                * planner/score/mean, max, min: Statistics about planner sequence scores
-                * planner/rewards/mean, max, min: Statistics about planner rewards
-                * planner/advantages/mean, max, min: Statistics about planner advantages
-                * executor/score/mean, max, min: Statistics about executor sequence scores
-                * executor/rewards/mean, max, min: Statistics about executor rewards
-                * executor/advantages/mean, max, min: Statistics about executor advantages
     """
     sequence_score = batch.batch["token_level_scores"].sum(-1)
     sequence_reward = batch.batch["token_level_rewards"].sum(-1)
@@ -181,20 +172,6 @@ def compute_data_metrics(batch: DataProto, use_critic: bool = True) -> Dict[str,
             batch.non_tensor_batch["episode_rewards"][unique_idx].max().item(),
         "episode/reward/min": 
             batch.non_tensor_batch["episode_rewards"][unique_idx].min().item(),
-        # original reward (without credit bonus)
-        "episode/original_reward/mean": 
-            batch.non_tensor_batch["original_episode_rewards"][unique_idx].mean().item() if "original_episode_rewards" in batch.non_tensor_batch else batch.non_tensor_batch["episode_rewards"][unique_idx].mean().item(),
-        "episode/original_reward/max": 
-            batch.non_tensor_batch["original_episode_rewards"][unique_idx].max().item() if "original_episode_rewards" in batch.non_tensor_batch else batch.non_tensor_batch["episode_rewards"][unique_idx].max().item(),
-        "episode/original_reward/min": 
-            batch.non_tensor_batch["original_episode_rewards"][unique_idx].min().item() if "original_episode_rewards" in batch.non_tensor_batch else batch.non_tensor_batch["episode_rewards"][unique_idx].min().item(),
-        # credit bonus reward (compute from difference between episode_rewards and original_episode_rewards)
-        "episode/credit_bonus/mean": 
-            (batch.non_tensor_batch["episode_rewards"][unique_idx] - batch.non_tensor_batch["original_episode_rewards"][unique_idx]).mean().item() if "original_episode_rewards" in batch.non_tensor_batch else 0.0,
-        "episode/credit_bonus/max": 
-            (batch.non_tensor_batch["episode_rewards"][unique_idx] - batch.non_tensor_batch["original_episode_rewards"][unique_idx]).max().item() if "original_episode_rewards" in batch.non_tensor_batch else 0.0,
-        "episode/credit_bonus/min": 
-            (batch.non_tensor_batch["episode_rewards"][unique_idx] - batch.non_tensor_batch["original_episode_rewards"][unique_idx]).min().item() if "original_episode_rewards" in batch.non_tensor_batch else 0.0,
         "episode/length/mean": 
             batch.non_tensor_batch["episode_lengths"][unique_idx].mean().item(),
         "episode/length/max":
@@ -203,67 +180,12 @@ def compute_data_metrics(batch: DataProto, use_critic: bool = True) -> Dict[str,
             batch.non_tensor_batch["episode_lengths"][unique_idx].min().item(),
         "episode/tool_call_count/mean": 
             batch.non_tensor_batch["tool_callings"][unique_idx].mean().item(),
-        # "episode/tool_call_count/max":
-        #     batch.non_tensor_batch["tool_callings"][unique_idx].max().item(),
-        # "episode/tool_call_count/min":
-        #     batch.non_tensor_batch["tool_callings"][unique_idx].min().item(),
+        "episode/tool_call_count/max":
+            batch.non_tensor_batch["tool_callings"][unique_idx].max().item(),
+        "episode/tool_call_count/min":
+            batch.non_tensor_batch["tool_callings"][unique_idx].min().item(),
         **({f"episode/{k}": v[0].item() for k, v in batch.non_tensor_batch.items() if "success_rate" in k}),
     }
-    
-    # Add separate metrics for planner and executor if agent_type information is available
-    if "agent_type" in batch.non_tensor_batch:
-        agent_types = batch.non_tensor_batch["agent_type"]
-        
-        # Create masks for planner and executor samples
-        planner_mask = np.array([agent_type == "planner" for agent_type in agent_types])
-        executor_mask = np.array([agent_type == "executor" for agent_type in agent_types])
-        
-        # Get indices for planner and executor samples
-        planner_indices = np.where(planner_mask)[0]
-        executor_indices = np.where(executor_mask)[0]
-        
-        # Only compute if we have both planner and executor samples
-        if len(planner_indices) > 0 and len(executor_indices) > 0:
-            # Planner metrics
-            planner_sequence_score = sequence_score[planner_indices]
-            planner_sequence_reward = sequence_reward[planner_indices]
-            planner_valid_adv = torch.masked_select(advantages[planner_indices], response_mask[planner_indices])
-            
-            # Executor metrics
-            executor_sequence_score = sequence_score[executor_indices]
-            executor_sequence_reward = sequence_reward[executor_indices]
-            executor_valid_adv = torch.masked_select(advantages[executor_indices], response_mask[executor_indices])
-            
-            # Add planner metrics
-            if len(planner_sequence_score) > 0:
-                metrics.update({
-                    "planner/score/mean": torch.mean(planner_sequence_score).detach().item(),
-                    "planner/score/max": torch.max(planner_sequence_score).detach().item(),
-                    "planner/score/min": torch.min(planner_sequence_score).detach().item(),
-                    "planner/rewards/mean": torch.mean(planner_sequence_reward).detach().item(),
-                    "planner/rewards/max": torch.max(planner_sequence_reward).detach().item(),
-                    "planner/rewards/min": torch.min(planner_sequence_reward).detach().item(),
-                    "planner/advantages/mean": torch.mean(planner_valid_adv).detach().item(),
-                    "planner/advantages/max": torch.max(planner_valid_adv).detach().item(),
-                    "planner/advantages/min": torch.min(planner_valid_adv).detach().item(),
-                    "planner/count": len(planner_indices),
-                })
-            
-            # Add executor metrics
-            if len(executor_sequence_score) > 0:
-                metrics.update({
-                    "executor/score/mean": torch.mean(executor_sequence_score).detach().item(),
-                    "executor/score/max": torch.max(executor_sequence_score).detach().item(),
-                    "executor/score/min": torch.min(executor_sequence_score).detach().item(),
-                    "executor/rewards/mean": torch.mean(executor_sequence_reward).detach().item(),
-                    "executor/rewards/max": torch.max(executor_sequence_reward).detach().item(),
-                    "executor/rewards/min": torch.min(executor_sequence_reward).detach().item(),
-                    "executor/advantages/mean": torch.mean(executor_valid_adv).detach().item(),
-                    "executor/advantages/max": torch.max(executor_valid_adv).detach().item(),
-                    "executor/advantages/min": torch.min(executor_valid_adv).detach().item(),
-                    "executor/count": len(executor_indices),
-                })
-    
     return metrics
 
 

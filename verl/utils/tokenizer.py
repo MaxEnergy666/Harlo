@@ -47,6 +47,7 @@ def hf_tokenizer(name_or_path, correct_pad_token=True, correct_gemma2=True, **kw
         transformers.PreTrainedTokenizer: The pretrained tokenizer.
 
     """
+    import os
     from transformers import AutoTokenizer
 
     if correct_gemma2 and isinstance(name_or_path, str) and "gemma-2-2b-it" in name_or_path:
@@ -55,6 +56,14 @@ def hf_tokenizer(name_or_path, correct_pad_token=True, correct_gemma2=True, **kw
         warnings.warn("Found gemma-2-2b-it tokenizer. Set eos_token and eos_token_id to <end_of_turn> and 107.", stacklevel=1)
         kwargs["eos_token"] = "<end_of_turn>"
         kwargs["eos_token_id"] = 107
+    
+    # Handle HuggingFace cache snapshot paths
+    # If the path is a snapshot path (contains '/snapshots/'), use local_files_only=True
+    # to avoid HuggingFace validation errors
+    if isinstance(name_or_path, str) and os.path.isdir(name_or_path) and "/snapshots/" in name_or_path:
+        # This is a HuggingFace cache snapshot path, use local_files_only to bypass validation
+        kwargs["local_files_only"] = True
+    
     tokenizer = AutoTokenizer.from_pretrained(name_or_path, **kwargs)
     if correct_pad_token:
         set_pad_token_id(tokenizer)

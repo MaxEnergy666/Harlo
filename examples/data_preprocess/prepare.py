@@ -66,7 +66,6 @@ if __name__ == '__main__':
                         "role": "user",
                         "content": prompt,
                     }],
-                    "raw_prompt": prompt,
                     "images": images,
                     "ability": "agent",
                     "extra_info": {
@@ -81,7 +80,6 @@ if __name__ == '__main__':
                         "role": "user",
                         "content": prompt,
                     }],
-                    "raw_prompt": prompt,
                     "ability": "agent",
                     "extra_info": {
                         'split': split,

@@ -109,6 +109,8 @@ def compute_reward(data: DataProto, reward_fn):
     Returns:
         Tuple of reward tensor and extra info dictionary.
     """
+
+    
     try:
         reward_result = reward_fn(data, return_dict=True)
         reward_tensor = reward_result["reward_tensor"]

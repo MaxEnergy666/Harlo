@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from typing import List, Tuple, Dict, Union, Any
 from collections import defaultdict
 import torch
@@ -21,11 +22,10 @@ from functools import partial
 import os
 from agent_system.environments.prompts import *
 from agent_system.environments.base import EnvironmentManagerBase, to_numpy
-from agent_system.environments.webshop_plan_exec_env_manager import WebshopPlanExecEnvironmentManager
-from agent_system.environments.sciworld_plan_exec_env_manager import SciWorldPlanExecEnvironmentManager
 from agent_system.memory import SimpleMemory, SearchMemory
-from agent_system.utils.plan_exec_logger import PlanExecLogger
 from omegaconf import OmegaConf
+from cold_start.incremental_state_manager import IncrementalStateManager
+from cold_start.task_spec_parser import create_reward_system
 
 def parse_gamefile(infos):
     gamefile = []
@@ -137,12 +137,24 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
     def __init__(self, envs, projection_f, config):
         self.memory = SimpleMemory()
         super().__init__(envs, projection_f, config)
+        
     
     def reset(self, kwargs):
         text_obs, image_obs, infos = self.envs.reset()
         self.gamefile = parse_gamefile(infos)
         # initialize the history buffer
         self.memory.reset(batch_size = len(text_obs))
+        #初始化一个state_manager的list
+        print(f">>>>> 初始化一个 state_manager 的list，长度为 {len(text_obs)}")
+        self.state_managers = [IncrementalStateManager() for _ in range(len(text_obs))]
+        for i, one_obs in enumerate(text_obs):
+            self.state_managers[i].initialize_from_observation(one_obs)
+
+        # 初始化一个 reward_system 的list
+        print(f">>>>> 初始化一个 reward_system 的list，长度为 {len(text_obs)}")
+        self.reward_systems = [create_reward_system(max_visited_locations=5) for _ in range(len(text_obs))]
+        for i, one_obs in enumerate(text_obs):
+            self.reward_systems[i].initialize(one_obs)
         self.tasks = []
         self.pre_text_obs = text_obs
         self.extract_task(text_obs)
@@ -154,6 +166,8 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
         actions, valids = self.projection_f(text_actions, self.envs.get_admissible_commands)
         text_obs, image_obs, rewards, dones, infos = self.envs.step(actions)
         self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
+        for i in range(len(text_obs)):
+            self.state_managers[i].update_from_interaction(actions[i], text_obs[i])
         self.pre_text_obs = text_obs
 
         full_text_obs = self.build_text_obs(text_obs, self.envs.get_admissible_commands)
@@ -185,32 +199,68 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
         This function builds the text observation for the agent.
         """
         postprocess_text_obs = []
+        memory_contexts = None
+        valid_lens = None
         if not init and self.config.env.history_length > 0:
             memory_contexts, valid_lens = self.memory.fetch(
                     self.config.env.history_length,
                     obs_key="text_obs",
                     action_key="action")
             
+        state_prediction_enable=self.config.algorithm.get("state_prediction_enable", False)
         for i in range(len(text_obs)):
             # exclude 'help' in admissible_actions[i]
             reformatted_admissible_actions = "\n ".join(f"'{s}'" for s in admissible_actions[i] if s != 'help')
-
-            if init or self.config.env.history_length <= 0:
-                obs = ALFWORLD_TEMPLATE_NO_HIS.format(
-                    current_observation=text_obs[i],
-                    admissible_actions=reformatted_admissible_actions
-                )
-            else:
-                obs = ALFWORLD_TEMPLATE.format(
-                    task_description=self.tasks[i],
-                    step_count=len(self.memory[i]),
-                    history_length=valid_lens[i],
-                    action_history=memory_contexts[i],
-                    current_step=len(self.memory[i]) + 1,
-                    current_observation=text_obs[i],
-                    admissible_actions=reformatted_admissible_actions
-                )
-
+            # 调用预测state的LLM prompt
+            if state_prediction_enable:
+                if init or self.config.env.history_length <= 0:
+                    # obs = ALFWORLD_TEMPLATE_STATE_NO_HIS.format(
+                    #     current_observation=text_obs[i],
+                    #     task_description=self.tasks[i]
+                    # )
+                    obs = LONG_PREDICT_STATE_PROMPT_WITH_EXAMPLE.format(
+                        task_goal=self.tasks[i],
+                        reachable_locations=self.state_managers[i].get_reachable_locations(),
+                        step_id=len(self.memory[i]) + 1,
+                        action_history="",
+                        items_in_locations=self.state_managers[i].get_items_in_locations(),
+                        current_state=self.state_managers[i].get_state(),
+                        task_description=self.tasks[i]
+                    )
+                else:
+                    # obs = ALFWORLD_TEMPLATE_STATE.format(
+                    #     task_description=self.tasks[i],
+                    #     step_count=len(self.memory[i]),
+                    #     history_length=valid_lens[i],
+                    #     action_history=memory_contexts[i],
+                    #     current_step=len(self.memory[i]) + 1,
+                    #     current_observation=text_obs[i]
+                    # )
+                    obs = LONG_PREDICT_STATE_PROMPT_WITH_EXAMPLE.format(
+                        task_goal=self.tasks[i],
+                        reachable_locations=self.state_managers[i].get_reachable_locations(),
+                        step_id=len(self.memory[i]) + 1,
+                        action_history=memory_contexts[i],
+                        items_in_locations=self.state_managers[i].get_items_in_locations(),
+                        current_state=self.state_managers[i].get_state(),
+                        task_description=self.tasks[i]
+                    )
+            else:# 调用预测action的LLM prompt
+                if init or self.config.env.history_length <= 0:
+                    obs = ALFWORLD_TEMPLATE_NO_HIS.format(
+                        current_observation=text_obs[i],
+                        admissible_actions=reformatted_admissible_actions
+                    )
+                else:
+                    obs = ALFWORLD_TEMPLATE.format(
+                        task_description=self.tasks[i],
+                        step_count=len(self.memory[i]),
+                        history_length=valid_lens[i],
+                        action_history=memory_contexts[i],
+                        current_step=len(self.memory[i]) + 1,
+                        current_observation=text_obs[i],
+                        admissible_actions=reformatted_admissible_actions
+                    )
             postprocess_text_obs.append(obs)
         return postprocess_text_obs
 
@@ -243,114 +293,6 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
             if task in gamefile:
                 success[f"{task}_success_rate"].append(won_value)
                 break
-
-
-class SciWorldEnvironmentManager(EnvironmentManagerBase):
-    """
-    EnvironmentManager for ScienceWorld.
-    """
-    def __init__(self, envs, projection_f, config):
-        self.memory = SimpleMemory()
-        single_agent_logs_dir = "logs"
-        self.logger = PlanExecLogger(logs_dir=single_agent_logs_dir)
-        self.batch_id = None
-        super().__init__(envs, projection_f, config)
-    
-    def reset(self, kwargs):
-        text_obs, infos = self.envs.reset()
-        
-        # Initialize the history buffer
-        self.memory.reset(batch_size=len(text_obs))
-        self.tasks = [info['task_description'] for info in infos]
-        self.pre_text_obs = text_obs
-        
-        full_text_obs = self.build_text_obs(text_obs, self.envs.get_admissible_commands, init=True)
-        self._current_formatted_text_obs = full_text_obs
-        return {'text': full_text_obs, 'image': None, 'anchor': text_obs}, infos
-    
-    def step(self, text_actions: List[str]):
-        # Log actions before executing them
-        if self.batch_id is not None:
-            for i, action in enumerate(text_actions):
-                step_info = {'step': len(self.memory[i])}
-                if hasattr(self, '_current_formatted_text_obs') and i < len(self._current_formatted_text_obs):
-                    input_text = self._current_formatted_text_obs[i]
-                else:
-                    input_text = ""
-                self.logger.log_step(
-                    batch_id=self.batch_id,
-                    env_id=i,
-                    agent_type='single_agent',
-                    action=action,
-                    step_info=step_info,
-                    input_text=input_text,
-                )
-        
-        actions, valids = self.projection_f(text_actions, self.envs.get_admissible_commands)
-        text_obs, rewards, dones, infos = self.envs.step(actions)
-        
-        self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
-        self.pre_text_obs = text_obs
-        
-        full_text_obs = self.build_text_obs(text_obs, self.envs.get_admissible_commands)
-        self._current_formatted_text_obs = full_text_obs
-        
-        # Add action_valid to infos
-        for i, info in enumerate(infos):
-            info['is_action_valid'] = to_numpy(valids[i])
-        
-        next_observations = {'text': full_text_obs, 'image': None, 'anchor': text_obs}
-        rewards = to_numpy(rewards)
-        dones = to_numpy(dones)
-        
-        return next_observations, rewards, dones, infos
-    
-    def build_text_obs(self, text_obs: List[str], admissible_actions: List[List[str]], init: bool = False) -> List[str]:
-        """
-        This function builds the text observation for the agent.
-        """
-        postprocess_text_obs = []
-        
-        if not init and self.config.env.history_length > 0:
-            memory_contexts, valid_lens = self.memory.fetch(
-                self.config.env.history_length,
-                obs_key="text_obs",
-                action_key="action"
-            )
-        
-        for i in range(len(text_obs)):
-            reformatted_admissible_actions = "\n ".join(f"'{s}'" for s in admissible_actions[i])
-            
-            if init or self.config.env.history_length <= 0:
-                obs = SCIWORLD_TEMPLATE_NO_HIS.format(
-                    task_description=self.tasks[i],
-                    current_observation=text_obs[i],
-                    admissible_actions=reformatted_admissible_actions
-                )
-            else:
-                obs = SCIWORLD_TEMPLATE.format(
-                    task_description=self.tasks[i],
-                    step_count=len(self.memory[i]),
-                    history_length=valid_lens[i],
-                    action_history=memory_contexts[i],
-                    current_step=len(self.memory[i]) + 1,
-                    current_observation=text_obs[i],
-                    admissible_commands=reformatted_admissible_actions
-                )
-            
-            postprocess_text_obs.append(obs)
-        
-        return postprocess_text_obs
-    
-    def _process_batch(self, batch_idx, total_batch_list, total_infos, success):
-        # Find the last entry with active masks
-        for i in reversed(range(len(total_batch_list[batch_idx]))):
-            batch_item = total_batch_list[batch_idx][i]
-            if batch_item['active_masks']:
-                info = total_infos[batch_idx][i]
-                won_value = float(info.get('won', False))
-                success['success_rate'].append(won_value)
-                return
 
 
 class SokobanEnvironmentManager(EnvironmentManagerBase):
@@ -496,60 +438,37 @@ class GymCardEnvironmentManager(EnvironmentManagerBase):
 class WebshopEnvironmentManager(EnvironmentManagerBase):
     def __init__(self, envs, projection_f, config):
         self.memory = SimpleMemory()
-        single_agent_logs_dir = "logs"
-        self.logger = PlanExecLogger(logs_dir=single_agent_logs_dir)
-        self.batch_id = None
         super().__init__(envs, projection_f, config)
     
     def reset(self, kwargs) -> Dict[str, Any]:
-        reset_result = self.envs.reset()
-        obs, infos = reset_result[0], reset_result[1]
-        self.goal_indices = reset_result[2] if len(reset_result) > 2 else None
+        obs, infos = self.envs.reset()
         self.tasks = self.extract_task(obs)
-        obs = self.format_obs(obs)
+        state_obs = [info.get('state_json', {}) for info in infos]
+        anchor_obs = [json.dumps(s, ensure_ascii=False) for s in state_obs]
         # infos = [None] * self.envs.num_envs
-        formatted_text_obs = self.build_text_obs(obs, infos, init=True)
-        observations = {'text': formatted_text_obs, 
+        observations = {'text': self.build_text_obs(state_obs, infos, init=True), 
                         'image': None, 
-                        'anchor': obs.copy()
+                        'anchor': np.array(anchor_obs, dtype=object)
                         }
-        self._current_formatted_text_obs = formatted_text_obs
-        self.pre_text_obs = obs
+        self.pre_text_obs = state_obs
         self.memory.reset(batch_size = len(infos))
         return observations, infos
 
     def step(self, text_actions: List[str]):
-        if self.batch_id is not None:
-            for i, action in enumerate(text_actions):
-                step_info = {'step': len(self.memory[i])}
-                if hasattr(self, '_current_formatted_text_obs') and i < len(self._current_formatted_text_obs):
-                    input_text = self._current_formatted_text_obs[i]
-                else:
-                    input_text = ""
-                self.logger.log_step(
-                    batch_id=self.batch_id,
-                    env_id=i,
-                    agent_type='single_agent',
-                    action=action,
-                    step_info=step_info,
-                    input_text=input_text,
-                )
-
         actions, valids = self.projection_f(text_actions)
         next_obs, rewards, dones, infos = self.envs.step(actions)
 
-        next_obs = self.format_obs(next_obs)
+        state_obs = [info.get('state_json', {}) for info in infos]
+        anchor_obs = [json.dumps(s, ensure_ascii=False) for s in state_obs]
 
         self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
-        self.pre_text_obs = next_obs
+        self.pre_text_obs = state_obs
 
-        formatted_text_obs = self.build_text_obs(next_obs, infos)
         next_observations = {
-            'text': formatted_text_obs,
+            'text': self.build_text_obs(state_obs, infos),
             'image': None,
-            'anchor': next_obs.copy()
+            'anchor': np.array(anchor_obs, dtype=object)
         }
-        self._current_formatted_text_obs = formatted_text_obs
         # add action_valid to infos
         for i, info in enumerate(infos):
             info['is_action_valid'] = to_numpy(valids[i])
@@ -597,7 +516,7 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
 
         return actions
             
-    def build_text_obs(self, text_obs: List[str], infos: List[List[str]], init: bool = False) -> List[str]:
+    def build_text_obs(self, state_obs: List[Dict], infos: List[List[str]], init: bool = False) -> List[str]:
         """
         This function builds the text observation for the agent.
         """
@@ -608,34 +527,54 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
                     obs_key="text_obs",
                     action_key="action")
             
-        for i in range(len(text_obs)):
+        state_prediction_enable = self.config.algorithm.get("state_prediction_enable", False)
+        for i in range(len(state_obs)):
             
             available_actions = self.format_avail_actions(infos[i]['available_actions'])
             reformatted_available_actions = "\n".join(f"'{s}'," for s in available_actions)
+            current_state = json.dumps(state_obs[i], ensure_ascii=False, indent=2)
 
-            if init or self.config.env.history_length <= 0:
-                obs = WEBSHOP_TEMPLATE_NO_HIS.format(
-                    task_description=self.tasks[i],
-                    current_observation=text_obs[i],
-                    available_actions=reformatted_available_actions
-                )
+            if state_prediction_enable:
+                if init or self.config.env.history_length <= 0:
+                    obs = WEBSHOP_TEMPLATE_STATE_NO_HIS.format(
+                        task_description=self.tasks[i],
+                        current_state=current_state,
+                        available_actions=reformatted_available_actions,
+                    )
+                else:
+                    obs = WEBSHOP_TEMPLATE_STATE.format(
+                        task_description=self.tasks[i],
+                        step_count=len(self.memory[i]),
+                        history_length=valid_lens[i],
+                        action_history=memory_contexts[i],
+                        current_step=len(self.memory[i]) + 1,
+                        current_state=current_state,
+                        available_actions=reformatted_available_actions,
+                    )
             else:
-                obs = WEBSHOP_TEMPLATE.format(
-                    task_description=self.tasks[i],
-                    step_count=len(self.memory[i]),
-                    history_length=valid_lens[i],
-                    action_history=memory_contexts[i],
-                    current_step=len(self.memory[i]) + 1,
-                    current_observation=text_obs[i],
-                    available_actions=reformatted_available_actions
-                )
-                if len(obs) > 13000:
-                    print(f"Warning len(obs)={len(obs)} is too long")
+                if init or self.config.env.history_length <= 0:
                     obs = WEBSHOP_TEMPLATE_NO_HIS.format(
                         task_description=self.tasks[i],
-                        current_observation=text_obs[i],
+                        current_observation=current_state,
                         available_actions=reformatted_available_actions
                     )
+                else:
+                    obs = WEBSHOP_TEMPLATE.format(
+                        task_description=self.tasks[i],
+                        step_count=len(self.memory[i]),
+                        history_length=valid_lens[i],
+                        action_history=memory_contexts[i],
+                        current_step=len(self.memory[i]) + 1,
+                        current_observation=current_state,
+                        available_actions=reformatted_available_actions
+                    )
+                    if len(obs) > 13000:
+                        print(f"Warning len(obs)={len(obs)} is too long")
+                        obs = WEBSHOP_TEMPLATE_NO_HIS.format(
+                            task_description=self.tasks[i],
+                            current_observation=current_state,
+                            available_actions=reformatted_available_actions
+                        )
 
             postprocess_text_obs.append(obs)
 
@@ -650,6 +589,223 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
                 score_value = float(info['task_score'])
                 success['success_rate'].append(won_value)
                 success['webshop_task_score (not success_rate)'].append(score_value)
+                return
+
+
+class BabyAIEnvironmentManager(EnvironmentManagerBase):
+    """
+    EnvironmentManager for BabyAI environments.
+    
+    BabyAI is a platform for studying language-grounded instruction following.
+    The agent navigates a gridworld and must complete tasks described in natural language.
+    
+    Official BabyAI Specifications:
+    - Action Space: Discrete(7) - left, right, forward, pickup, drop, toggle, done
+    - Observation Space: Dict('direction': Discrete(4), 'image': Box(0,255,(7,7,3)), 'mission': str)
+    - Reward Range: (0, 1) - Success: 1 - 0.9 * (step_count / max_steps)
+    - Grid Encoding: (OBJECT_IDX, COLOR_IDX, STATE)
+    
+    Task Types:
+    - GoTo tasks (e.g., GoToRedBall, GoToRedBallGrey): Only use left, right, forward
+    - Pickup tasks: Use left, right, forward, pickup
+    - Door tasks: May use toggle for doors
+    - Full tasks: May use all 7 actions
+    """
+    
+    # Task type detection patterns
+    GOTO_PATTERNS = ['goto', 'go to', 'gotoredball', 'gotolocal']
+    PICKUP_PATTERNS = ['pickup', 'pick up', 'pickuploc']
+    DOOR_PATTERNS = ['open', 'unlock', 'door', 'key']
+    
+    def __init__(self, envs, projection_f, config):
+        self.memory = SimpleMemory()
+        self.is_visual = config.env.get('babyai', {}).get('visual', False)
+        
+        # Determine task type from environment name
+        env_name_lower = config.env.env_name.lower()
+        self.task_type = self._detect_task_type(env_name_lower)
+        
+        super().__init__(envs, projection_f, config)
+    
+    def _detect_task_type(self, env_name: str) -> str:
+        """Detect the task type from environment name.
+        
+        Args:
+            env_name: Lowercase environment name
+            
+        Returns:
+            Task type: 'goto', 'pickup', 'door', or 'full'
+        """
+        # Remove common prefixes and convert to check patterns
+        name_clean = env_name.replace('-', '').replace('_', '').replace('babyai', '')
+        
+        for pattern in self.GOTO_PATTERNS:
+            if pattern.replace(' ', '') in name_clean:
+                return 'goto'
+        
+        for pattern in self.PICKUP_PATTERNS:
+            if pattern.replace(' ', '') in name_clean:
+                return 'pickup'
+        
+        for pattern in self.DOOR_PATTERNS:
+            if pattern in name_clean:
+                return 'door'
+        
+        return 'full'
+    
+    def reset(self, kwargs) -> Tuple[Dict[str, Any], List[Dict]]:
+        text_obs, infos = self.envs.reset()
+        
+        # Extract missions from infos
+        self.tasks = [info.get('mission', 'Complete the task.') for info in infos]
+        
+        # Initialize memory
+        self.memory.reset(batch_size=len(text_obs))
+        self.pre_text_obs = text_obs
+        
+        # Initialize state managers (required by rollout loop)
+        # self.state_managers = [BabyAIStateManager() for _ in range(len(text_obs))]
+        # for i, (obs, mission) in enumerate(zip(text_obs, self.missions)):
+        #     self.state_managers[i].initialize_from_observation(obs, mission)
+        
+        # Build observations
+        if self.is_visual:
+            image_obs = self.envs.render(mode='rgb_array')
+            observations = {
+                'text': self.build_text_obs(text_obs, init=True),
+                'image': image_obs,
+                'anchor': text_obs
+            }
+        else:
+            observations = {
+                'text': self.build_text_obs(text_obs, init=True),
+                'image': None,
+                'anchor': text_obs
+            }
+        
+        return observations, infos
+    
+    def step(self, text_actions: List[str]):
+        actions, valids = self.projection_f(text_actions)
+        text_obs, rewards, dones, infos = self.envs.step(actions)
+        
+        # Store action history
+        # Convert action indices to action names for history
+        action_names = ['left', 'right', 'forward', 'pickup', 'drop', 'toggle', 'done']
+        action_strs = [action_names[a] if 0 <= a < len(action_names) else 'forward' for a in actions]
+        current_states = [info.get('current_state', {}) for info in infos]
+        self.memory.store({'text_obs': current_states, 'action': action_strs})
+        
+        # # Update state managers
+        # for i in range(len(text_obs)):
+        #     self.state_managers[i].update_from_interaction(action_strs[i], text_obs[i])
+        
+        self.pre_text_obs = text_obs
+        
+        # Add action validity to infos
+        for i, info in enumerate(infos):
+            info['is_action_valid'] = to_numpy(valids[i])
+        
+        # Build observations
+        if self.is_visual:
+            image_obs = self.envs.render(mode='rgb_array')
+            next_observations = {
+                'text': self.build_text_obs(text_obs),
+                'image': image_obs,
+                'anchor': text_obs
+            }
+        else:
+            next_observations = {
+                'text': self.build_text_obs(text_obs),
+                'image': None,
+                'anchor': text_obs
+            }
+        
+        rewards = to_numpy(rewards)
+        dones = to_numpy(dones)
+        
+        return next_observations, rewards, dones, infos
+    
+    def build_text_obs(self, text_obs: List[str], init: bool = False) -> List[str]:
+        """
+        Build the text observation for the agent.
+        
+        Uses task-specific templates based on the environment type:
+        - GoTo tasks: BABYAI_GOTO_TEMPLATE (navigation actions only)
+        - Pickup tasks: BABYAI_PICKUP_TEMPLATE (navigation + pickup)
+        - Door tasks: BABYAI_DOOR_TEMPLATE (navigation + pickup + toggle)
+        - Full tasks: BABYAI_TEMPLATE (all actions)
+        """
+        postprocess_text_obs = []
+        
+        memory_contexts = None
+        valid_lens = None
+        if not init and self.config.env.history_length > 0:
+            memory_contexts, valid_lens = self.memory.fetch(
+                self.config.env.history_length,
+                obs_key="text_obs",
+                action_key="action"
+            )
+        
+        for i in range(len(text_obs)):
+            # 处理 memory_contexts 为 None 的情况
+            action_history = ""
+            if memory_contexts is not None and i < len(memory_contexts):
+                action_history = memory_contexts[i]
+            
+            if self.is_visual:
+                # Visual mode templates
+                if init or self.config.env.history_length <= 0:
+                    obs = BABYAI_VISUAL_TEMPLATE_NO_HIS.format(
+                        mission=self.tasks[i]
+                    )
+                else:
+                    obs = BABYAI_VISUAL_TEMPLATE.format(
+                        mission=self.tasks[i],
+                        step_count=len(self.memory[i]),
+                        history_length=valid_lens[i] if valid_lens is not None and i < len(valid_lens) else 0,
+                        action_history=action_history,
+                        current_step=len(self.memory[i]) + 1
+                    )
+            else:
+                # Text mode templates - use unified template for all task types
+                if init or self.config.env.history_length <= 0:
+                    obs = NEXT_STATE_PROPOSER_PROMPT.format(
+                        task_goal=self.tasks[i],
+                        step_id=len(self.memory[i]) + 1,
+                        action_history=action_history,
+                        current_state=text_obs[i]
+                    )
+                else:
+                    obs = NEXT_STATE_PROPOSER_PROMPT.format(
+                        task_goal=self.tasks[i],
+                        step_id=len(self.memory[i]) + 1,
+                        action_history=action_history,
+                        current_state=text_obs[i]
+                    )
+            
+            postprocess_text_obs.append(obs)
+        
+        return postprocess_text_obs
+    
+    def _process_batch(self, batch_idx, total_batch_list, total_infos, success):
+        """Process batch for success evaluation.
+        
+        BabyAI success is determined by:
+        - info['won'] = True if task completed successfully
+        - Original reward: 1 - 0.9 * (step_count / max_steps)
+        """
+        for i in reversed(range(len(total_batch_list[batch_idx]))):
+            batch_item = total_batch_list[batch_idx][i]
+            if batch_item['active_masks']:
+                info = total_infos[batch_idx][i]
+                won_value = float(info.get('won', 0))
+                success['success_rate'].append(won_value)
+                
+                # Optionally track original reward for analysis
+                if 'original_reward' in info:
+                    success['babyai_original_reward'].append(float(info['original_reward']))
+                
                 return
 
 
@@ -779,7 +935,14 @@ def make_envs(config):
         _envs = build_alfworld_envs(alf_config_path, config.env.seed, config.data.train_batch_size, group_n, is_train=True, env_kwargs=env_kwargs, resources_per_worker=resources_per_worker)
         _val_envs = build_alfworld_envs(alf_config_path, config.env.seed + 1000, config.data.val_batch_size, 1, is_train=False, env_kwargs=env_kwargs, resources_per_worker=resources_per_worker)
         
-        projection_f = partial(alfworld_projection)
+        # 判断是否启用 state_prediction，选择不同的 projection 函数
+        state_prediction_enable = config.algorithm.get("state_prediction_enable", False)
+        if state_prediction_enable:
+            print(">>>>> 预测状态采用 alfworld_projection_state_prediction 方法")
+            from agent_system.environments.env_package.alfworld.projection import alfworld_projection_state_prediction
+            projection_f = partial(alfworld_projection_state_prediction)
+        else:
+            projection_f = partial(alfworld_projection)
         envs = AlfWorldEnvironmentManager(_envs, projection_f, config)
         val_envs = AlfWorldEnvironmentManager(_val_envs, projection_f, config)
         return envs, val_envs
@@ -817,15 +980,8 @@ def make_envs(config):
         _val_envs = build_webshop_envs(seed=config.env.seed + 1000, env_num=config.data.val_batch_size, group_n=1, is_train=False, env_kwargs=env_kwargs, resources_per_worker=resources_per_worker)
 
         projection_f = partial(webshop_projection)
-        
-        # Check if this is webshopplanexec environment
-        if "planexec" in config.env.env_name.lower():
-            envs = WebshopPlanExecEnvironmentManager(_envs, projection_f, config)
-            val_envs = WebshopPlanExecEnvironmentManager(_val_envs, projection_f, config)
-        else:
-            envs = WebshopEnvironmentManager(_envs, projection_f, config)
-            val_envs = WebshopEnvironmentManager(_val_envs, projection_f, config)
-        
+        envs = WebshopEnvironmentManager(_envs, projection_f, config)
+        val_envs = WebshopEnvironmentManager(_val_envs, projection_f, config)
         import time
         time.sleep((config.data.train_batch_size * group_n + config.data.val_batch_size) * 0.1) # wait for the envs to be ready
         return envs, val_envs
@@ -838,53 +994,44 @@ def make_envs(config):
         envs = AppWorldEnvironmentManager(_envs, projection_f, config)
         val_envs = AppWorldEnvironmentManager(_val_envs, projection_f, config)
         return envs, val_envs
-    elif "sciworld" in config.env.env_name.lower():
-        from agent_system.environments.env_package.sciworld import build_sciworld_envs, sciworld_projection
-
-        env_kwargs = {
-            'jar_path': config.env.sciworld.get('jar_path', None),
-            'simplification_str': config.env.sciworld.get('simplification_str', ''),
-            'env_step_limit': config.env.sciworld.get('env_step_limit', 100),
-        }
-
-        # 支持多任务训练：task_idx 可以是单个索引或列表
-        task_idx = config.env.sciworld.task_idx
-        if isinstance(task_idx, str) and task_idx.lower() == "all":
-            task_idx = list(range(30))  # 所有 30 个任务
-        elif isinstance(task_idx, list):
-            task_idx = task_idx  # 已经是列表
-        else:
-            task_idx = int(task_idx)  # 单个任务索引
-
-        _envs = build_sciworld_envs(
-            task_idx=task_idx,
+    elif "babyai" in config.env.env_name.lower():
+        from agent_system.environments.env_package.babyai import build_babyai_envs, babyai_projection
+        
+        # Get BabyAI-specific configuration
+        babyai_config = config.env.get('babyai', {})
+        render_mode = 'rgb_array' if babyai_config.get('visual', False) else 'text'
+        
+        # Check if we should auto-select environments (when env_name is just "babyai")
+        auto_select_env = (config.env.env_name.lower() == "babyai")
+        
+        if auto_select_env:
+            print(f"[BabyAI] Auto-selecting environments based on seed {config.env.seed}")
+            print(f"[BabyAI] Each worker will get a different BabyAI environment")
+        
+        _envs = build_babyai_envs(
+            env_name=config.env.env_name,
             seed=config.env.seed,
             env_num=config.data.train_batch_size,
             group_n=group_n,
             resources_per_worker=resources_per_worker,
             is_train=True,
-            env_kwargs=env_kwargs
+            render_mode=render_mode,
+            auto_select_env=auto_select_env
         )
-        _val_envs = build_sciworld_envs(
-            task_idx=task_idx,
+        _val_envs = build_babyai_envs(
+            env_name=config.env.env_name,
             seed=config.env.seed + 1000,
             env_num=config.data.val_batch_size,
             group_n=1,
             resources_per_worker=resources_per_worker,
             is_train=False,
-            env_kwargs=env_kwargs
+            render_mode=render_mode,
+            auto_select_env=auto_select_env
         )
         
-        projection_f = partial(sciworld_projection)
-        
-        # Check if this is SciWorldPlanExec environment
-        if "planexec" in config.env.env_name.lower():
-            envs = SciWorldPlanExecEnvironmentManager(_envs, projection_f, config)
-            val_envs = SciWorldPlanExecEnvironmentManager(_val_envs, projection_f, config)
-        else:
-            envs = SciWorldEnvironmentManager(_envs, projection_f, config)
-            val_envs = SciWorldEnvironmentManager(_val_envs, projection_f, config)
-        
+        projection_f = partial(babyai_projection)
+        envs = BabyAIEnvironmentManager(_envs, projection_f, config)
+        val_envs = BabyAIEnvironmentManager(_val_envs, projection_f, config)
         return envs, val_envs
     else:
         print("Environment not supported")

@@ -60,3 +60,58 @@ def alfworld_projection(actions: List[str], action_pools: List[List[str]]):
             valids[i] = 0
 
     return actions, valids
+
+def alfworld_projection_state_prediction(actions: List[str], action_pools: List[List[str]]):
+    """
+    A function to process the actions and validate them against action pools.
+    
+    Args:
+        actions: The list of actions to be processed, each is a string that may contain XML tags.
+        action_pools: The list of action pools, each pool contains valid action strings for the corresponding action.
+    
+    Returns:
+        A tuple of (processed_actions, valids) where:
+        - processed_actions: List of extracted action strings (lowercased, with XML tags removed)
+        - valids: List of 0/1 indicating whether each action is valid (exists in corresponding action_pool)
+    """
+    valids = [0] * len(actions)
+    
+    # Ensure action_pools has the same length as actions
+    if len(action_pools) != len(actions):
+        raise ValueError(f"action_pools length ({len(action_pools)}) must match actions length ({len(actions)})")
+    
+    for i in range(len(actions)):
+        original_str = actions[i]  # keep the original string for checking
+        action_str = actions[i].lower()
+        
+        # Attempt to extract the substring within <action>...</action>
+        start_tag = "<action>"
+        end_tag = "</action>"
+        start_idx = action_str.find(start_tag)
+        end_idx = action_str.find(end_tag)
+        
+        extracted_action = None
+        try:
+            if start_idx == -1 or end_idx == -1:
+                # If we can't find a valid <action>...</action> block, use the whole string
+                extracted_action = action_str.strip()
+            else:
+                # Extract just the content between the tags
+                extracted_action = action_str[start_idx + len(start_tag):end_idx].strip()
+            
+            actions[i] = extracted_action
+            
+            # Check if the extracted action is in the corresponding action pool
+            # Convert action_pools[i] to lowercase for case-insensitive comparison
+            valid_actions_lower = [a.lower().strip() for a in action_pools[i]]
+            if extracted_action in valid_actions_lower:
+                valids[i] = 1
+            else:
+                valids[i] = 0
+                
+        except Exception as e:
+            # If any error occurs during processing, mark as invalid
+            actions[i] = action_str[-30:] if len(action_str) > 30 else action_str
+            valids[i] = 0
+    return actions, valids
+

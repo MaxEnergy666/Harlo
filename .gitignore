@@ -8,6 +8,7 @@
 **/*.tar.gz
 **/playground
 **/wandb
+**/wandb_old
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -29,6 +30,8 @@ downloads/
 eggs/
 .eggs/
 lib/
+data_out/
+data-generation/
 lib64/
 parts/
 sdist/
@@ -122,7 +125,7 @@ ENV/
 # local logs
 logs
 log
-logs_old
+
 # nohup
 *.out
 outputs
@@ -132,6 +135,3 @@ data/
 .tmp
 *ports
 
-thought_align/training_data.jsonl
-thought_align/training_states/
-thought_align/pmi_results/

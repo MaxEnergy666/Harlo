@@ -35,35 +35,23 @@ from typing import Any, Dict, List, Union
 import numpy as np
 import torch
 import torch.distributed
-from omegaconf import DictConfig, OmegaConf, ListConfig
+from omegaconf import DictConfig, OmegaConf
 from tensordict import TensorDict
 from vllm import LLM, SamplingParams
 from vllm.distributed import parallel_state as vllm_ps
+from vllm.worker.worker_base import WorkerWrapperBase
 
 from verl import DataProto
 from verl.third_party.vllm import vllm_version
 from verl.utils.debug import GPUMemoryLogger
 from verl.utils.torch_functional import get_response_mask, pad_2d_list_to_length
 from verl.workers.rollout.base import BaseRollout
-
-from vllm.config import CompilationConfig, LoRAConfig
+from verl.workers.rollout.constrained_decoding import (
+    build_action_tries,
+    normalize_admissible_actions,
+    get_all_eos_token_ids,
+)
 from vllm.lora.request import LoRARequest
-
-try:
-    # https://github.com/vllm-project/vllm/commit/96b9aa5aa076e64c68765232aec343e4d0006e2a
-    from vllm.config import CompilationMode
-
-    _use_compilation_mode = True
-except ImportError:
-    from vllm.config import CompilationLevel
-
-    _use_compilation_mode = False
-
-try:
-    from vllm.worker.worker_base import WorkerWrapperBase
-except ModuleNotFoundError:
-    # https://github.com/vllm-project/vllm/commit/6a113d9aed8221a9c234535958e70e34ab6cac5b
-    from vllm.v1.worker.worker_base import WorkerWrapperBase
 
 logger = logging.getLogger(__file__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
@@ -164,24 +152,6 @@ class vLLMRollout(BaseRollout):
         #    (which can vary across different vLLM versions);
         # - Otherwise it's the desired value we want to explicitly set.
         engine_kwargs = {key: val for key, val in engine_kwargs.items() if val is not None}
-        if config.get("limit_images", None):  # support for multi-image data
-            engine_kwargs["limit_mm_per_prompt"] = {"image": config.get("limit_images")}
-
-        compilation_config = {}
-
-        cudagraph_capture_sizes = config.get("cudagraph_capture_sizes")
-        # enforce_eager must be False to use cudagraph
-        if not config.enforce_eager and cudagraph_capture_sizes:
-            if isinstance(cudagraph_capture_sizes, ListConfig):
-                compilation_args = {"cudagraph_capture_sizes": cudagraph_capture_sizes}
-                if _use_compilation_mode:
-                    compilation_args["mode"] = CompilationMode.VLLM_COMPILE
-                else:
-                    compilation_args["level"] = CompilationLevel.PIECEWISE
-                compilation_config["compilation_config"] = CompilationConfig(**compilation_args)
-            else:
-                logger.warning(f"cudagraph_capture_sizes must be a list, but got {cudagraph_capture_sizes}")
-
         self.inference_engine = LLM(
             model=model_path,
             enable_sleep_mode=True,
@@ -191,18 +161,18 @@ class vLLMRollout(BaseRollout):
             enforce_eager=config.enforce_eager,
             gpu_memory_utilization=config.gpu_memory_utilization,
             disable_custom_all_reduce=True,
+            disable_mm_preprocessor_cache=True,
+            limit_mm_per_prompt=limit_mm_per_prompt,
             skip_tokenizer_init=False,
             max_model_len=max_model_len,
-            max_num_seqs=config.max_num_seqs,
             load_format=load_format,
             disable_log_stats=config.disable_log_stats,
             max_num_batched_tokens=max_num_batched_tokens,
             enable_chunked_prefill=config.enable_chunked_prefill,
-            enable_prefix_caching=True,
+            enable_prefix_caching=False,
             trust_remote_code=trust_remote_code,
             seed=config.get("seed", 0),
-            **compilation_config,
-            **self.lora_kwargs,
+            **lora_kwargs,
             **engine_kwargs,
         )
 
@@ -216,7 +186,8 @@ class vLLMRollout(BaseRollout):
         )
 
         # # we may detokenize the result all together later
-        kwargs["detokenize"] = False
+        if vllm_version != "0.3.1":
+            kwargs["detokenize"] = False
 
         # supporting adding any sampling params from the config file
         for k in config.keys():
@@ -227,6 +198,95 @@ class vLLMRollout(BaseRollout):
         self.sampling_params = SamplingParams(**kwargs)
 
         self.pad_token_id = tokenizer.pad_token_id
+        self.tokenizer = tokenizer  # Store tokenizer for constrained decoding
+    
+    def _create_vllm_logits_processor(
+        self,
+        admissible_actions: List[List[str]],
+        prompt_lengths: List[int],
+    ):
+        """
+        Create a vLLM-compatible logits processor for constrained action decoding.
+        
+        vLLM expects logits_processors to be callables with signature:
+        (prompt_token_ids, generated_token_ids, logits) -> logits
+        
+        Args:
+            admissible_actions: List of lists of valid action strings per batch item
+            prompt_lengths: Length of prompt for each batch item
+            
+        Returns:
+            A callable compatible with vLLM's logits_processors parameter
+        """
+        # Normalize and build tries
+        normalized_actions = normalize_admissible_actions(admissible_actions)
+        tries = build_action_tries(
+            admissible_actions=normalized_actions,
+            tokenizer=self.tokenizer,
+            add_eos=False,
+        )
+        
+        # Get EOS tokens
+        all_eos_token_ids_set = set(get_all_eos_token_ids(self.tokenizer))
+        if not all_eos_token_ids_set:
+            all_eos_token_ids_set.add(self.tokenizer.eos_token_id)
+        primary_eos_token_id = self.tokenizer.eos_token_id
+        
+        # Create closure that captures the tries and batch_id mapping
+        batch_id_counter = [0]  # Use list to allow mutation in closure
+        
+        def vllm_logits_processor(prompt_token_ids: List[int], generated_token_ids: List[int], logits: torch.Tensor) -> torch.Tensor:
+            """
+            vLLM-compatible logits processor.
+            
+            Note: vLLM calls this once per sequence in the batch, so we need to track which batch_id we're on.
+            """
+            # Get the current batch_id (this is called sequentially for each item in batch)
+            batch_id = batch_id_counter[0] % len(tries)
+            trie = tries[batch_id]
+            
+            # Check if any EOS token has already been generated
+            has_eos = any(t in all_eos_token_ids_set for t in generated_token_ids)
+            if has_eos:
+                # Already generated an EOS, only allow primary EOS
+                mask = torch.zeros_like(logits, dtype=torch.bool)
+                if primary_eos_token_id is not None:
+                    mask[primary_eos_token_id] = True
+                logits = logits.masked_fill(~mask, float('-inf'))
+                return logits
+            
+            # Get allowed tokens from Trie
+            allowed_tokens = trie.get_allowed_tokens(generated_token_ids)
+            
+            if allowed_tokens:
+                # Valid tokens exist in Trie
+                mask = torch.zeros_like(logits, dtype=torch.bool)
+                for token_id in allowed_tokens:
+                    if 0 <= token_id < len(logits):
+                        mask[token_id] = True
+            elif trie.is_complete(generated_token_ids):
+                # Action is complete, only allow primary EOS
+                mask = torch.zeros_like(logits, dtype=torch.bool)
+                if primary_eos_token_id is not None:
+                    mask[primary_eos_token_id] = True
+            else:
+                # Fallback: allow primary EOS
+                mask = torch.zeros_like(logits, dtype=torch.bool)
+                if primary_eos_token_id is not None:
+                    mask[primary_eos_token_id] = True
+            
+            logits = logits.masked_fill(~mask, float('-inf'))
+            return logits
+        
+        # Reset counter for new batch
+        def reset_counter():
+            batch_id_counter[0] = 0
+        
+        # Attach reset method to the processor
+        vllm_logits_processor.reset_counter = reset_counter
+        vllm_logits_processor.increment_counter = lambda: batch_id_counter.__setitem__(0, batch_id_counter[0] + 1)
+        
+        return vllm_logits_processor
 
     @contextmanager
     def update_sampling_params(self, **kwargs):
@@ -247,6 +307,12 @@ class vLLMRollout(BaseRollout):
     @GPUMemoryLogger(role="vllm rollout spmd", logger=logger)
     @torch.no_grad()
     def generate_sequences(self, prompts: DataProto, **kwargs) -> DataProto:
+        
+        # print("-----------------vllm generate_sequences-----------------")
+        
+        # Extract constrained decoding parameters if provided
+        admissible_actions = kwargs.pop('admissible_actions', None)
+        
         # rebuild vllm cache engine
         if (
             vllm_version
@@ -311,14 +377,98 @@ class vLLMRollout(BaseRollout):
             }
 
         lora_requests = None
+        # 获取 adapter_name（在所有情况下都需要）
+        adapter_name = prompts.meta_info.get("adapter_name", "actor")
+        
         if self.lora_kwargs:
-            lora_int_ids = list(self.inference_engine.llm_engine.list_loras())
-            if len(lora_int_ids) > 0:
-                lora_int_id=lora_int_ids[0]
-                lora_requests = [LoRARequest(lora_name=f"{lora_int_id}",lora_int_id=lora_int_id,lora_path="/simon-stub-path")] * batch_size
-
+            lora_int_id = prompts.meta_info.get("lora_int_id", None)
+            
+            # 检查 vLLM 中已加载的 LoRA adapters
+            existing_loras = list(self.inference_engine.llm_engine.list_loras())
+            
+            if lora_int_id is None:
+                # 如果没有指定 lora_int_id，尝试从已加载的 LoRAs 中找到
+                if len(existing_loras) > 0:
+                    # 默认使用第一个已加载的 LoRA
+                    lora_int_id = existing_loras[0]
+                    logging.debug(f"No lora_int_id specified, using first available: {lora_int_id}")
+                else:
+                    logging.warning(f"No LoRA adapters found in vLLM. adapter_name={adapter_name}")
+            
+            # 只有当 lora_int_id 存在时才创建 LoRARequest
+            # adapter 应该已经在 sharding_manager.__enter__ 中通过 update_params 同步到 vLLM
+            if lora_int_id is not None:
+                # 检查 adapter 是否已经在 vLLM 中
+                if lora_int_id in existing_loras:
+                    # adapter 已经在 vLLM 中，创建 LoRARequest 来激活它
+                    lora_requests = [LoRARequest(lora_name=str(adapter_name), lora_int_id=int(lora_int_id), lora_path="/simon-stub-path")] * batch_size
+                    logging.debug(f"Created LoRARequest for adapter={adapter_name}, lora_int_id={lora_int_id}")
+                else:
+                    # adapter 不在 vLLM 中，这可能意味着同步失败或还未同步
+                    # 不创建 LoRARequest，让 vLLM 使用默认行为（不使用 LoRA）
+                    logging.warning(f"LoRA adapter {adapter_name} (id={lora_int_id}) not found in vLLM. "
+                                 f"Existing LoRAs: {existing_loras}. "
+                                 f"This may indicate that the adapter hasn't been synced yet or sync failed. "
+                                 f"Skipping LoRARequest and using base model.")
+                    lora_requests = None
+        if(adapter_name == "inverse" and self.config.use_constrained_decoding):
+            # print("-----------------inverse rollout logits_processor-----------------")
+            # 如果是逆动力学策略的rollout且打开use_constrained_decoding开关，需要进行约束解码
+            # Prepare constrained decoding if admissible_actions is provided
+            logits_processor = None
+            if admissible_actions is not None and self.tokenizer is not None:
+                # Get prompt lengths
+                prompt_lengths = [len(inp["prompt_token_ids"]) for inp in vllm_inputs]
+                
+                # Create vLLM-compatible logits processor
+                logits_processor = self._create_vllm_logits_processor(
+                    admissible_actions=admissible_actions,
+                    prompt_lengths=prompt_lengths,
+                )
+                
+                # Add logits_processors to kwargs
+                if 'logits_processors' not in kwargs:
+                    kwargs['logits_processors'] = []
+                kwargs['logits_processors'].append(logits_processor)
+        
         # users can customize different sampling_params at different run
         with self.update_sampling_params(**kwargs):
+            if(adapter_name == "inverse" and self.config.use_constrained_decoding):
+                # Reset batch counter for logits processor
+                if logits_processor is not None and hasattr(logits_processor, 'reset_counter'):
+                    logits_processor.reset_counter()
+            
+            # 打印 adapter 信息用于验证
+            try:
+                # 获取 rank（如果可用）
+                try:
+                    rank = torch.distributed.get_rank() if torch.distributed.is_initialized() else getattr(self, 'rank', 'N/A')
+                except:
+                    rank = getattr(self, 'rank', 'N/A')
+                
+                if self.lora_kwargs:
+                    # 重新获取 lora_int_id 和 existing_loras 用于打印（因为可能在 if 块中被修改）
+                    lora_int_id_for_print = prompts.meta_info.get("lora_int_id", None)
+                    try:
+                        existing_loras = list(self.inference_engine.llm_engine.list_loras())
+                    except Exception as e:
+                        existing_loras = []
+                    if lora_requests is not None and len(lora_requests) > 0:
+                        try:
+                            adapter_name_used = lora_requests[0].lora_name
+                            adapter_id_used = lora_requests[0].lora_int_id
+                            # print(f">>>>> vllm info: rank={rank}, existing LoRAs={existing_loras}, vLLM will use adapter: '{adapter_name_used}' (id={adapter_id_used})")
+                        except (AttributeError, IndexError) as e:
+                            logger.warning(f"Failed to access lora_requests info: {e}")
+                            print(f">>>>> vllm info: rank={rank}, existing LoRAs={existing_loras}, vLLM will use adapter (but failed to get details)")
+                    else:
+                        print(f">>>>> vllm info: rank={rank}, existing LoRAs={existing_loras}, vLLM will use: base model (no LoRA adapter, lora_requests=None)")
+                else:
+                    print(f">>>>> vllm info: rank={rank}, vLLM will use: base model (LoRA not enabled)")
+            except Exception as e:
+                logger.warning(f"Failed to print adapter info: {e}")
+                print(f">>>>> vllm info: failed to get adapter details (error: {e})")
+      
             outputs = self.inference_engine.generate(
                 prompts=vllm_inputs,  # because we have already convert it to prompt token id
                 sampling_params=self.sampling_params,
@@ -358,8 +508,8 @@ class vLLMRollout(BaseRollout):
         response_length = response.size(1)
         delta_position_id = torch.arange(1, response_length + 1, device=position_ids.device)
         delta_position_id = delta_position_id.unsqueeze(0).expand(batch_size, -1)
-        if position_ids.dim() == 3:  # qwen2vl mrope (batch size, 4, seq len)
-            delta_position_id = delta_position_id.view(batch_size, 1, -1).expand(batch_size, position_ids.size(1), -1)
+        if position_ids.dim() == 3:  # qwen2vl mrope
+            delta_position_id = delta_position_id.view(batch_size, 1, -1).expand(batch_size, 3, -1)
 
         # TODO(sgm): fix position_ids on right_pad
         # prompt: left pad + response: right pad

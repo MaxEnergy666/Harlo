@@ -19,11 +19,9 @@ import os
 
 import hydra
 import ray
-from omegaconf import OmegaConf
 
 from verl.trainer.ppo.ray_trainer import RayPPOTrainer
 from verl.trainer.ppo.reward import load_reward_manager
-from verl.trainer.constants_ppo import get_ppo_ray_runtime_env
 
 
 @hydra.main(config_path="config", config_name="ppo_trainer", version_base=None)
@@ -32,20 +30,12 @@ def main(config):
 
 
 def run_ppo(config) -> None:
-    # Check if Ray is not initialized
     if not ray.is_initialized():
-        # Initialize Ray with a local cluster configuration
-        # Set environment variables in the runtime environment to control tokenizer parallelism,
-        # NCCL debug level, VLLM logging level, and allow runtime LoRA updating
-        # `num_cpus` specifies the number of CPU cores Ray can use, obtained from the configuration
-        default_runtime_env = get_ppo_ray_runtime_env()
-        ray_init_kwargs = config.get("ray_init", {})
-        runtime_env_kwargs = ray_init_kwargs.get("runtime_env", {})
-
-        runtime_env = OmegaConf.merge(default_runtime_env, runtime_env_kwargs)
-        ray_init_kwargs = OmegaConf.create({**ray_init_kwargs, "runtime_env": runtime_env})
-        print(f"ray init kwargs: {ray_init_kwargs}")
-        ray.init(**OmegaConf.to_container(ray_init_kwargs))
+        # this is for local ray cluster
+        ray.init(
+            runtime_env={"env_vars": {"TOKENIZERS_PARALLELISM": "true", "NCCL_DEBUG": "WARN", "VLLM_LOGGING_LEVEL": "WARN", "VLLM_ALLOW_RUNTIME_LORA_UPDATING": "true"}},
+            num_cpus=config.ray_init.num_cpus,
+        )
 
     runner = TaskRunner.remote()
     ray.get(runner.run.remote(config))
@@ -64,11 +54,22 @@ class TaskRunner:
         pprint(OmegaConf.to_container(config, resolve=True))  # resolve=True will eval symbol values
         OmegaConf.resolve(config)
 
+        # breakpoint()
+
         # download the checkpoint from hdfs
         local_path = copy_to_local(config.actor_rollout_ref.model.path, use_shm=config.actor_rollout_ref.model.get("use_shm", False))
 
         from agent_system.environments import make_envs
         envs, val_envs = make_envs(config)
+
+        # Read state prediction enable flag
+        state_prediction_enable = config.algorithm.get("state_prediction_enable", False)
+        if state_prediction_enable:
+            print(">>>>> State prediction is enabled <<<<<")
+
+        use_inverse_dynamics = config.algorithm.get("use_inverse_dynamics", False)
+        if use_inverse_dynamics:
+            print(">>>>> Use use_inverse_dynamics model <<<<<")
 
         # instantiate tokenizer
         from verl.utils import hf_processor, hf_tokenizer
@@ -142,6 +143,23 @@ class TaskRunner:
             role_worker_mapping[Role.RefPolicy] = ray.remote(ActorRolloutRefWorker)
             mapping[Role.RefPolicy] = global_pool_id
 
+        # 根据参数决定是否创建独立的逆动力学Worker
+        use_inverse_dynamics = config.algorithm.get("use_inverse_dynamics", False)
+        inverse_dynamics_config = config.get("inverse_dynamics", {})
+        use_separate_model = inverse_dynamics_config.get("use_separate_model", False)
+        
+        if use_inverse_dynamics and use_separate_model:
+            # 创建独立的逆动力学Worker
+            if inverse_dynamics_config.strategy in ["fsdp", "fsdp2"]:
+                from verl.workers.fsdp_workers import InverseDynamicsWorker
+            elif inverse_dynamics_config.strategy == "megatron":
+                from verl.workers.megatron_workers import InverseDynamicsWorker
+            else:
+                raise NotImplementedError
+            role_worker_mapping[Role.InverseDynamics] = ray.remote(InverseDynamicsWorker)
+            mapping[Role.InverseDynamics] = global_pool_id
+        # 如果 use_separate_model=False，则逆动力学功能将在Actor中实现，不需要创建独立Worker
+
         reward_manager_name = config.reward_model.get("reward_manager", "episode")
         if reward_manager_name == 'episode':
             from agent_system.reward_manager import EpisodeRewardManager
@@ -149,20 +167,18 @@ class TaskRunner:
         else:
             raise NotImplementedError
 
-        # Get discount gamma for episode reward from config (default to 1.0, no discount)
-        # This encourages shorter trajectories when gamma < 1.0
-        discount_gamma = config.algorithm.get("gamma", 1.0)
-
-        reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=0, normalize_by_length=False, discount_gamma=discount_gamma)
+        reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=0, normalize_by_length=False)
 
         # Note that we always use function-based RM for validation
-        val_reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=1, normalize_by_length=False, discount_gamma=discount_gamma)
+        val_reward_fn = reward_manager_cls(tokenizer=tokenizer, num_examine=1, normalize_by_length=False)
 
         resource_pool_manager = ResourcePoolManager(resource_pool_spec=resource_pool_spec, mapping=mapping)
 
         assert config.actor_rollout_ref.rollout.n == 1, "In verl, actor_rollout_ref.rollout.n>1 is for GRPO. In verl+env, we keep n=1, and achieve GRPO by env.rollout.n"
 
         from agent_system.multi_turn_rollout import TrajectoryCollector
+        # State prediction enable flag is available via config.algorithm.state_prediction_enable
+        # traj_collector can access it via self.config.algorithm.get("state_prediction_enable", False)
         traj_collector = TrajectoryCollector(config=config, tokenizer=tokenizer, processor=processor)
 
         from verl.utils.dataset.rl_dataset import collate_fn
