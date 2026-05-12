@@ -6,8 +6,6 @@ export HF_ENDPOINT=https://hf-mirror.com
 # 启动 替换校验debug
 # export VERL_VALIDATE_INVERSE_DYNAMIC=true
 # wandb
-export WANDB_MODE=offline
-export WANDB_API_KEY=8e2511bb65cb6178ffc1061b24fded5c9cbccbb8
 export HF_TOKEN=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
 #打开详细报错信息
 export HYDRA_FULL_ERROR=1
@@ -19,21 +17,23 @@ export VECLIB_MAXIMUM_THREADS=1
 export NUMEXPR_NUM_THREADS=1   
 # 防止A800 初始化critic FSDP 的时候卡死
 export NCCL_P2P_DISABLE=1 
-# 限制每个 JVM 的并行线程，降低 Webshop worker 在容器内触发 EAGAIN 的概率
-export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS} -XX:ActiveProcessorCount=1 -XX:ParallelGCThreads=1 -XX:ConcGCThreads=1 -Xss256k"
+# # 限制每个 JVM 的并行线程，降低 Webshop worker 在容器内触发 EAGAIN 的概率
+# export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS} -XX:ActiveProcessorCount=1 -XX:ParallelGCThreads=1 -XX:ConcGCThreads=1 -Xss256k"
 
-num_cpus_per_env_worker=0.35 # The CPU resource allocated for each environment worker. If you want to use less CPU resources, you can decrease this value.
+num_cpus_per_env_worker=0.5 # The CPU resource allocated for each environment worker. If you want to use less CPU resources, you can decrease this value.
 
-train_data_size=16
+train_data_size=12
 val_data_size=1
 group_size=8
 excel_export_freq=2
 max_steps=15
-n_gpus_per_node=4
+n_gpus_per_node=2
 tensor_model_parallel_size=1
 sft_update_freq=10
 save_freq=10
 mode="mean_std_norm" # "mean_norm" or "mean_std_norm"
+
+source /etc/network_turbo
 
 # We only use data preparation to indicate the modality and the data size.
 python3 -m examples.data_preprocess.prepare \
@@ -77,7 +77,7 @@ python3 -m verl.trainer.main_ppo \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.return_raw_chat=True \
-    actor_rollout_ref.model.path=/root/autodl-tmp/.cache/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct/snapshots/a09a35458c702b33eeacc393d103063234e8bc28 \
+    actor_rollout_ref.model.path=/root/autodl-fs/Qwen2.5-1.5B \
     actor_rollout_ref.actor.optim.lr=5e-5 \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=64 \
@@ -120,8 +120,8 @@ python3 -m verl.trainer.main_ppo \
     env.resources_per_worker.num_cpus=$num_cpus_per_env_worker \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
-    trainer.project_name='verl_agent_alfworld' \
-    trainer.experiment_name='webshop_gigpo_qwen2.5_7b_0329-2' \
+    trainer.project_name='verl_agent_webshop' \
+    trainer.experiment_name='webshop_gigpo_qwen2.5_1.5b_0512' \
     trainer.n_gpus_per_node=$n_gpus_per_node \
     trainer.nnodes=1 \
     trainer.save_freq=$save_freq \
