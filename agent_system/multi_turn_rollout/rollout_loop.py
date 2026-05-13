@@ -12,6 +12,7 @@ from agent_system.environments import EnvironmentManagerBase
 from typing import List, Dict, Tuple, Any, Optional, Union
 
 from rlvmr import core_rlvmr
+from agent_system.multi_turn_rollout.trajectory_logger import TrajectoryLogger
 
 class TrajectoryCollector:
     def __init__(self, config, tokenizer: PreTrainedTokenizer, processor=None):
@@ -26,6 +27,9 @@ class TrajectoryCollector:
         self.config = config
         self.tokenizer = tokenizer
         self.processor = processor
+        self.trajectory_logger = None
+        if hasattr(config, 'log') and config.log.get('trajectory_dir', None):
+            self.trajectory_logger = TrajectoryLogger(config.log.trajectory_dir, config)
 
     def preprocess_single_sample(
         self,
@@ -460,6 +464,7 @@ class TrajectoryCollector:
             actor_rollout_wg, 
             envs: EnvironmentManagerBase,
             is_train: bool = True,
+            global_step: int = 0,
             ) -> DataProto:
         """
         Select and run the appropriate rollout loop (dynamic or vanilla).
@@ -512,4 +517,16 @@ class TrajectoryCollector:
         if self.config.algorithm.rlvmr.enable:
             gen_batch_output.meta_info["rlvmr_step_advantage_w"] = (self.config.algorithm.rlvmr.step_advantage_w)
             gen_batch_output.meta_info["rlvmr_mode"] = self.config.algorithm.rlvmr.mode
+
+        if self.trajectory_logger is not None:
+            self.trajectory_logger.log_episodes(
+                total_batch_list=total_batch_list,
+                tasks=envs.tasks,
+                episode_rewards=total_episode_rewards,
+                success=total_success,
+                episode_lengths=total_episode_lengths,
+                buffers=envs.buffers,
+                global_step=global_step,
+            )
+
         return gen_batch_output
