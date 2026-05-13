@@ -6,6 +6,14 @@ train_data_size=16
 val_data_size=128
 group_size=8
 
+source /etc/network_turbo
+
+# 在 source /etc/network_turbo 之后添加
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export OMP_NUM_THREADS=1
+
+
 python3 -m examples.data_preprocess.prepare \
     --mode 'text' \
     --train_data_size $train_data_size \
@@ -24,7 +32,7 @@ python3 -m verl.trainer.main_ppo \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.return_raw_chat=True \
-    actor_rollout_ref.model.path=COLD_START_MODEL_PATH \
+    actor_rollout_ref.model.path=/root/autodl-tmp/cold_start/sciworld/qwen1.5b/global_step_70 \
     actor_rollout_ref.actor.optim.lr=1e-6 \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=256 \
@@ -57,12 +65,14 @@ python3 -m verl.trainer.main_ppo \
     env.sciworld.meta_think=True \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
-    trainer.project_name='RLVMR' \
+    trainer.project_name='verl_agent_sciworld' \
     trainer.experiment_name='rlvmr_qwen2.5-1.5b_L0' \
-    trainer.n_gpus_per_node=8 \
+    trainer.default_local_dir=/root/autodl-tmp/rlvmr-sciworld-qwen1.5b \
+    trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.resume_mode=auto \
-    trainer.save_freq=10 \
+    trainer.save_freq=999 \
     trainer.test_freq=5 \
     trainer.total_epochs=100 \
-    trainer.val_before_train=True $@ 
+    trainer.val_before_train=True \
+    log.trajectory_dir=/root/EXPERIMENT.TA.Webshop/logs $@
