@@ -224,7 +224,9 @@ class SciWorldEnvironmentManager(EnvironmentManagerBase):
     def step(self, text_actions: List[str]):
         full_output = copy.deepcopy(text_actions)
         meta_think = self.config is not None and self.config.env.sciworld.meta_think if hasattr(self.config.env, 'sciworld') and hasattr(self.config.env.sciworld, 'meta_think') else False
-        actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_possible_actions)
+        # Calculate step_idx for each environment based on buffer length
+        step_indices = [len(self.buffers[i]) if self.buffers else 0 for i in range(len(text_actions))]
+        actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_possible_actions, step_indices=step_indices)
 
         plannings = []
         if meta_think:

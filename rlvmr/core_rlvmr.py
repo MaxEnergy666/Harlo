@@ -78,13 +78,11 @@ def process_trajectory_rlvmr_rewards(
     episode_rewards
 ):
     planning_reward_values = []
-    exploration_reward_values = []
-    reflection_reward_values = []
+    monitor_reward_values = []
     for traj_idx, trajectory in enumerate(trajectory_list):
         is_success = episode_rewards[traj_idx] > 0
         planning_count = 0
-        exploration_count = 0
-        reflection_count = 0
+        monitor_count = 0
         total_step = 0
         for step_idx, step_data in enumerate(trajectory):
             if not step_data['active_masks']:
@@ -95,53 +93,34 @@ def process_trajectory_rlvmr_rewards(
             step_data['rlvmr_step_reward'] = torch.tensor(0.0)
             if not is_valid:
                 continue
-            if '<planning>' in full_output:
-                step_data["rlvmr_tag_type"] = "<planning>"
-                planning_count += 1
-                if is_success:
-                    step_data['rlvmr_step_reward'] = torch.tensor(config.algorithm.rlvmr.planning_reward)
-                    planning_reward_values.append(config.algorithm.rlvmr.planning_reward)
+            has_planning = '<planning>' in full_output and '</planning>' in full_output
+            has_monitor = '<monitor>' in full_output and '</monitor>' in full_output
+            has_explore = '<explore>' in full_output and '</explore>' in full_output
+            has_reflection = '<reflection>' in full_output and '</reflection>' in full_output
+            if step_idx == 0:
+                if has_planning and not has_monitor and not has_explore and not has_reflection:
+                    step_data["rlvmr_tag_type"] = "<planning>"
+                    planning_count += 1
+                    if is_success:
+                        step_data['rlvmr_step_reward'] = torch.tensor(config.algorithm.rlvmr.planning_reward)
+                        planning_reward_values.append(config.algorithm.rlvmr.planning_reward)
+                    else:
+                        step_data['rlvmr_step_reward'] = torch.tensor(0.0)
+                        planning_reward_values.append(0)
                 else:
-                    step_data['rlvmr_step_reward'] = torch.tensor(0.0)
-                    planning_reward_values.append(0)
-            elif '<explore>' in full_output:
-                is_repeated = False
-                for prev_step_idx in range(step_idx):
-                    prev_output = trajectory[prev_step_idx]["full_output"]
-                    prev_action = re.findall(r'<action>(.*?)</action>', prev_output, re.DOTALL)
-                    prev_valid = trajectory[prev_step_idx]["is_action_valid"]
-                    current_action = re.findall(r'<action>(.*?)</action>', full_output, re.DOTALL)
-                    if prev_action == current_action and prev_valid:
-                        is_repeated = True
-                        break
-                step_data["rlvmr_tag_type"] = "<explore>"
-                exploration_count += 1
-                if not is_repeated:
-                    explore_reward = config.algorithm.rlvmr.exploration_reward
-                    step_data['rlvmr_step_reward'] = torch.tensor(explore_reward)
-                    exploration_reward_values.append(explore_reward)
+                    step_data['rlvmr_step_reward'] = torch.tensor(config.algorithm.rlvmr.format_reward)
+            else:
+                if has_monitor and not has_planning and not has_explore and not has_reflection:
+                    step_data["rlvmr_tag_type"] = "<monitor>"
+                    monitor_count += 1
+                    if is_success:
+                        step_data['rlvmr_step_reward'] = torch.tensor(config.algorithm.rlvmr.planning_reward)
+                        monitor_reward_values.append(config.algorithm.rlvmr.planning_reward)
+                    else:
+                        step_data['rlvmr_step_reward'] = torch.tensor(0.0)
+                        monitor_reward_values.append(0)
                 else:
-                    step_data['rlvmr_step_reward'] = torch.tensor(0.0)
-                    exploration_reward_values.append(0)
-            elif '<reflection>' in full_output:
-                step_data["rlvmr_tag_type"] = "<reflection>"
-                reflection_count += 1
-                current_action = re.findall(r'<action>(.*?)</action>', full_output, re.DOTALL)
-                if step_idx > 0:
-                    prev_step = trajectory[step_idx-1]
-                    prev_valid = prev_step["is_action_valid"] and prev_step['action_available']
-                    prev_output = prev_step["full_output"]
-                    prev_action = re.findall(r'<action>(.*?)</action>', prev_output, re.DOTALL)    
-                else:
-                    prev_action = ""
-                    prev_valid = False
-                if not prev_valid and not (prev_action == current_action):
-                    reflection_reward = config.algorithm.rlvmr.reflection_reward
-                    step_data['rlvmr_step_reward'] = torch.tensor(reflection_reward)
-                    reflection_reward_values.append(reflection_reward)
-                else:
-                    step_data['rlvmr_step_reward'] = torch.tensor(0.0)
-                    reflection_reward_values.append(0)
+                    step_data['rlvmr_step_reward'] = torch.tensor(config.algorithm.rlvmr.format_reward)
             total_step += 1
     return trajectory_list
 

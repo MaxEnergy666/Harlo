@@ -51,9 +51,9 @@ class TrajectoryLogger:
             rlvmr_config = {}
             if hasattr(self.config, 'algorithm') and hasattr(self.config.algorithm, 'rlvmr'):
                 rlvmr_config = {
-                    'planning_reward': self.config.algorithm.rlvmr.planning_reward,
-                    'exploration_reward': self.config.algorithm.rlvmr.exploration_reward,
-                    'reflection_reward': self.config.algorithm.rlvmr.reflection_reward,
+                    'planning_reward': getattr(self.config.algorithm.rlvmr, 'planning_reward', None),
+                    'monitor_reward': getattr(self.config.algorithm.rlvmr, 'monitor_reward', None),
+                    'format_reward': getattr(self.config.algorithm.rlvmr, 'format_reward', None),
                     'step_advantage_w': self.config.algorithm.rlvmr.step_advantage_w,
                 }
 
@@ -196,12 +196,10 @@ class TrajectoryLogger:
     def _get_reward_reason(self, tag_type, step_reward, is_success, is_repeated, prev_valid, prev_action, curr_action):
         if tag_type == '<planning>':
             return 'planning_in_success' if is_success else 'planning_in_failure'
-        elif tag_type == '<explore>':
-            return 'novel_exploration' if not is_repeated else 'repeated_exploration'
-        elif tag_type == '<reflection>':
-            if not prev_valid and prev_action != curr_action:
-                return 'reflection_after_invalid'
-            return 'reflection_no_condition'
+        elif tag_type == '<monitor>':
+            return 'monitor_in_success' if is_success else 'monitor_in_failure'
+        elif tag_type == 'none':
+            return 'invalid_tag_format'
         return 'none'
 
     def _append_summary_row(self, episode_log, summary_path):

@@ -1,13 +1,16 @@
 from typing import List
 import re
 
-def sciworld_projection(actions: List[str], available_actions=None, meta_think=False):
+def sciworld_projection(actions: List[str], available_actions=None, meta_think=False, step_idx=0, step_indices=None):
     valids = [0] * len(actions)
     action_available = [False] * len(actions)
     processed_actions = []
 
     for i in range(len(actions)):
         original_str = actions[i]
+        # Get step_idx for this specific action
+        current_step_idx = step_indices[i] if step_indices is not None else step_idx
+        
         start_tag = "<action>"
         end_tag = "</action>"
         start_idx = original_str.find(start_tag)
@@ -25,11 +28,16 @@ def sciworld_projection(actions: List[str], available_actions=None, meta_think=F
         except:
             processed_actions.append(original_str[-20:])
         if meta_think:
-            if ("<planning>" not in original_str or "</planning>" not in original_str) and \
-               ("<explore>" not in original_str or "</explore>" not in original_str) and \
-               ("<reflection>" not in original_str or "</reflection>" not in original_str) and \
-               ("<monitor>" not in original_str or "</monitor>" not in original_str):
-                valids[i] = 0
+            has_planning = "<planning>" in original_str and "</planning>" in original_str
+            has_explore = "<explore>" in original_str and "</explore>" in original_str
+            has_reflection = "<reflection>" in original_str and "</reflection>" in original_str
+            has_monitor = "<monitor>" in original_str and "</monitor>" in original_str
+            if current_step_idx == 0:
+                if not has_planning or has_explore or has_reflection or has_monitor:
+                    valids[i] = 0
+            else:
+                if not has_monitor or has_planning or has_explore or has_reflection:
+                    valids[i] = 0
         else:
             think_start_idx = original_str.find("<think>")
             think_end_idx = original_str.find("</think>")

@@ -188,6 +188,7 @@ algorithm:
   rlvmr:
     enable: False
     planning_reward: 1.0  
+    format_reward: -1.0 
     exploration_reward: 1.0  
     reflection_reward: 1.0 
     step_advantage_w: 0.5
