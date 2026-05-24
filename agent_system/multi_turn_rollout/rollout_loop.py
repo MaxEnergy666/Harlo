@@ -13,6 +13,8 @@ from typing import List, Dict, Tuple, Any, Optional, Union
 
 from rlvmr import core_rlvmr
 from agent_system.multi_turn_rollout.trajectory_logger import TrajectoryLogger
+from agent_system.multi_turn_rollout.info_gain_utils import compute_monitor_logprob_with_without_planning
+
 
 class TrajectoryCollector:
     def __init__(self, config, tokenizer: PreTrainedTokenizer, processor=None):
@@ -342,6 +344,28 @@ class TrajectoryCollector:
             batch = batch.union(batch_output)
 
             text_actions = self.tokenizer.batch_decode(batch.batch['responses'], skip_special_tokens=True)
+
+            # 计算 monitor 标签的 log_prob（有 planning vs 无 planning）
+            current_batch_size = len(text_actions)
+            if _step > 0:  # monitor 只在非第一步出现
+                # 获取 raw_prompts（在 pop 之前从 batch 获取）
+                raw_prompts = batch.non_tensor_batch.get('raw_prompt', [])
+                logprob_with, logprob_without, logprob_diff = compute_monitor_logprob_with_without_planning(
+                    batch_input=batch_input,
+                    batch_output=batch_output,
+                    text_actions=text_actions,
+                    raw_prompts=raw_prompts,
+                    actor_rollout_wg=actor_rollout_wg,
+                    tokenizer=self.tokenizer,
+                    temperature=batch_input.meta_info.get('temperature', 1.0)
+                )
+                batch.non_tensor_batch['monitor_logprob_with'] = np.array(logprob_with, dtype=np.float32)
+                batch.non_tensor_batch['monitor_logprob_without'] = np.array(logprob_without, dtype=np.float32)
+                batch.non_tensor_batch['monitor_logprob_diff'] = np.array(logprob_diff, dtype=np.float32)
+            else:
+                batch.non_tensor_batch['monitor_logprob_with'] = np.zeros(current_batch_size, dtype=np.float32)
+                batch.non_tensor_batch['monitor_logprob_without'] = np.zeros(current_batch_size, dtype=np.float32)
+                batch.non_tensor_batch['monitor_logprob_diff'] = np.zeros(current_batch_size, dtype=np.float32)
 
             next_obs, rewards, dones, infos = envs.step(text_actions)
 

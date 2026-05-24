@@ -118,6 +118,11 @@ class TrajectoryLogger:
                     prev_valid, prev_action, model_output['action']
                 )
 
+                # 获取 monitor log_prob 信息
+                logprob_with = float(step.get('monitor_logprob_with', 0.0))
+                logprob_without = float(step.get('monitor_logprob_without', 0.0))
+                logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
+
                 step_log = {
                     'step_index': t,
                     'model_output': model_output,
@@ -141,6 +146,11 @@ class TrajectoryLogger:
                             'prev_action': prev_action,
                             'curr_action': model_output['action'],
                         },
+                    },
+                    'monitor_logprob': {
+                        'with_planning': logprob_with,
+                        'without_planning': logprob_without,
+                        'diff': logprob_diff,
                     },
                 }
                 episode_log['steps'].append(step_log)
@@ -209,6 +219,7 @@ class TrajectoryLogger:
             'success', 'episode_reward', 'total_steps',
             'valid_steps', 'invalid_steps', 'valid_action_ratio',
             'planning_count', 'explore_count', 'reflection_count', 'monitor_count',
+            'monitor_logprob_with_mean', 'monitor_logprob_without_mean', 'monitor_logprob_diff_mean',
         ]
         with open(summary_path, 'a', newline='', encoding='utf-8') as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -216,10 +227,25 @@ class TrajectoryLogger:
                 writer.writeheader()
 
             tag_counts = defaultdict(int)
+            monitor_logprob_with_list = []
+            monitor_logprob_without_list = []
+            monitor_logprob_diff_list = []
+
             for step in episode_log['steps']:
                 tag = step['rlvmr']['tag_type']
                 if tag != 'none':
                     tag_counts[tag] += 1
+                # 收集 monitor 的 log_prob 信息
+                if tag == '<monitor>':
+                    monitor_logprob = step.get('monitor_logprob', {})
+                    monitor_logprob_with_list.append(monitor_logprob.get('with_planning', 0.0))
+                    monitor_logprob_without_list.append(monitor_logprob.get('without_planning', 0.0))
+                    monitor_logprob_diff_list.append(monitor_logprob.get('diff', 0.0))
+
+            # 计算 monitor log_prob 的平均值
+            monitor_logprob_with_mean = np.mean(monitor_logprob_with_list) if monitor_logprob_with_list else 0.0
+            monitor_logprob_without_mean = np.mean(monitor_logprob_without_list) if monitor_logprob_without_list else 0.0
+            monitor_logprob_diff_mean = np.mean(monitor_logprob_diff_list) if monitor_logprob_diff_list else 0.0
 
             writer.writerow({
                 'episode_number': episode_log['episode_number'],
@@ -235,6 +261,9 @@ class TrajectoryLogger:
                 'explore_count': tag_counts.get('<explore>', 0),
                 'reflection_count': tag_counts.get('<reflection>', 0),
                 'monitor_count': tag_counts.get('<monitor>', 0),
+                'monitor_logprob_with_mean': round(monitor_logprob_with_mean, 6),
+                'monitor_logprob_without_mean': round(monitor_logprob_without_mean, 6),
+                'monitor_logprob_diff_mean': round(monitor_logprob_diff_mean, 6),
             })
 
     def _save_run_metadata(self):
