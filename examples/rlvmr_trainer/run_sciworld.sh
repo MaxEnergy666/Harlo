@@ -22,6 +22,8 @@ python3 -m examples.data_preprocess.prepare \
 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=rlvmr \
     algorithm.rlvmr.enable=True \
+    algorithm.rlvmr.use_credit_assignment=True \
+    algorithm.rlvmr.credit_assignment_coef=1.0 \
     algorithm.rlvmr.step_advantage_w=1.0 \
     data.train_files=$HOME/data/verl-agent/text/train.parquet \
     data.val_files=$HOME/data/verl-agent/text/test.parquet \

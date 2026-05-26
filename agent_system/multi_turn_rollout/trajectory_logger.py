@@ -9,6 +9,71 @@ import numpy as np
 from collections import defaultdict
 
 
+def compute_contribution_coeffs(total_batch_list):
+    """
+    计算每个轨迹的贡献系数（contribution_coeff）
+
+    Args:
+        total_batch_list: 轨迹列表
+
+    Returns:
+        traj_G: 每个轨迹的平均信息增益
+        traj_G_normalized: 标准化后的 G
+        traj_contribution_coeff: 贡献系数（sigmoid 标准化后的 G）
+    """
+    # 首先收集所有轨迹的 logprob_diff 以计算组内统计量
+    traj_logprob_diffs = []
+    for i in range(len(total_batch_list)):
+        steps = total_batch_list[i]
+        if not steps:
+            traj_logprob_diffs.append([])
+            continue
+        active_steps = [s for s in steps if s.get('active_masks', False)]
+        if not active_steps:
+            traj_logprob_diffs.append([])
+            continue
+        logprob_diffs = []
+        for step in active_steps:
+            logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
+            # 直接检查 full_output 中是否包含 <monitor> 标签，不依赖 rlvmr_tag_type
+            full_output = step.get('full_output', '')
+            if '<monitor>' in full_output and '</monitor>' in full_output:
+                logprob_diffs.append(logprob_diff)
+        traj_logprob_diffs.append(logprob_diffs)
+
+    # 计算所有轨迹的平均信息增益 G
+    traj_G = []
+    for diffs in traj_logprob_diffs:
+        if diffs:
+            G = np.mean(diffs)
+        else:
+            G = 0.0
+        traj_G.append(G)
+
+    # 计算组内标准化参数
+    all_G_values = [g for g in traj_G if g != 0.0]
+    if all_G_values:
+        G_mean = np.mean(all_G_values)
+        G_std = np.std(all_G_values)
+    else:
+        G_mean = 0.0
+        G_std = 1.0
+
+    # 计算标准化 G 和贡献系数（sigmoid）
+    traj_G_normalized = []
+    traj_contribution_coeff = []
+    for G in traj_G:
+        if G_std > 0:
+            G_normalized = (G - G_mean) / G_std
+        else:
+            G_normalized = 0.0
+        contribution_coeff = 1 / (1 + np.exp(-G_normalized))
+        traj_G_normalized.append(G_normalized)
+        traj_contribution_coeff.append(contribution_coeff)
+
+    return traj_G, traj_G_normalized, traj_contribution_coeff
+
+
 class TrajectoryLogger:
     def __init__(self, log_dir, config):
         timestamp = time.strftime('%Y%m%d%H%M')
@@ -19,7 +84,7 @@ class TrajectoryLogger:
         self._write_metadata = False
         self._episode_counter = 0
 
-    def log_episodes(self, total_batch_list, tasks, episode_rewards, success, episode_lengths, buffers, global_step=0):
+    def log_episodes(self, total_batch_list, tasks, episode_rewards, success, episode_lengths, buffers, global_step=0, contribution_coeffs=None):
         if not self._write_metadata:
             self._save_run_metadata()
             self._write_metadata = True
@@ -31,54 +96,13 @@ class TrajectoryLogger:
 
         success_rates = success.get('success_rate', np.zeros(len(total_batch_list)))
 
-        # 首先收集所有轨迹的 logprob_diff 以计算组内统计量
-        traj_logprob_diffs = []
-        for i in range(len(total_batch_list)):
-            steps = total_batch_list[i]
-            if not steps:
-                traj_logprob_diffs.append([])
-                continue
-            active_steps = [s for s in steps if s.get('active_masks', False)]
-            if not active_steps:
-                traj_logprob_diffs.append([])
-                continue
-            logprob_diffs = []
-            for step in active_steps:
-                logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
-                tag_type = step.get('rlvmr_tag_type', 'none')
-                if tag_type == '<monitor>':
-                    logprob_diffs.append(logprob_diff)
-            traj_logprob_diffs.append(logprob_diffs)
-
-        # 计算所有轨迹的平均信息增益 G
-        traj_G = []
-        for diffs in traj_logprob_diffs:
-            if diffs:
-                G = np.mean(diffs)
-            else:
-                G = 0.0
-            traj_G.append(G)
-
-        # 计算组内标准化参数
-        all_G_values = [G for G in traj_G if G != 0.0]
-        if all_G_values:
-            G_mean = np.mean(all_G_values)
-            G_std = np.std(all_G_values)
+        # 计算贡献系数（如果未提供）
+        if contribution_coeffs is None:
+            traj_G, traj_G_normalized, traj_contribution_coeff = compute_contribution_coeffs(total_batch_list)
         else:
-            G_mean = 0.0
-            G_std = 1.0
-
-        # 计算标准化 G 和贡献系数（sigmoid）
-        traj_G_normalized = []
-        traj_contribution_coeff = []
-        for G in traj_G:
-            if G_std > 0:
-                G_normalized = (G - G_mean) / G_std
-            else:
-                G_normalized = 0.0
-            contribution_coeff = 1 / (1 + np.exp(-G_normalized))
-            traj_G_normalized.append(G_normalized)
-            traj_contribution_coeff.append(contribution_coeff)
+            # 如果提供了 contribution_coeffs，需要重新计算 G 和 G_normalized
+            traj_G, traj_G_normalized, _ = compute_contribution_coeffs(total_batch_list)
+            traj_contribution_coeff = contribution_coeffs
 
         for i in range(len(total_batch_list)):
             self._episode_counter += 1

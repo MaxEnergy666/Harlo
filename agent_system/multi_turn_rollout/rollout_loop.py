@@ -12,7 +12,7 @@ from agent_system.environments import EnvironmentManagerBase
 from typing import List, Dict, Tuple, Any, Optional, Union
 
 from rlvmr import core_rlvmr
-from agent_system.multi_turn_rollout.trajectory_logger import TrajectoryLogger
+from agent_system.multi_turn_rollout.trajectory_logger import TrajectoryLogger, compute_contribution_coeffs
 from agent_system.multi_turn_rollout.info_gain_utils import compute_monitor_logprob_with_without_planning
 
 
@@ -523,10 +523,18 @@ class TrajectoryCollector:
         assert len(total_batch_list) == len(total_episode_lengths)
         assert len(total_batch_list) == len(total_traj_uid)
 
+        # 计算贡献系数（用于信用分配）
+        contribution_coeffs = None
+        if self.config.algorithm.rlvmr.enable and getattr(self.config.algorithm.rlvmr, 'use_credit_assignment', False):
+            _, _, contribution_coeffs = compute_contribution_coeffs(total_batch_list)
+
         # add rlvmr rewards into total_batch_list
         if self.config.algorithm.rlvmr.enable:
             total_batch_list = core_rlvmr.process_trajectory_rlvmr_rewards(
-                trajectory_list=total_batch_list, config=self.config, episode_rewards=total_episode_rewards
+                trajectory_list=total_batch_list,
+                config=self.config,
+                episode_rewards=total_episode_rewards,
+                contribution_coeffs=contribution_coeffs
             )
 
         # Create trajectory data
@@ -551,6 +559,7 @@ class TrajectoryCollector:
                 episode_lengths=total_episode_lengths,
                 buffers=envs.buffers,
                 global_step=global_step,
+                contribution_coeffs=contribution_coeffs,
             )
 
         return gen_batch_output

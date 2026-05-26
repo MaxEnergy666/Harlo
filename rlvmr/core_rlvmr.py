@@ -75,12 +75,36 @@ def episode_norm_reward(
 def process_trajectory_rlvmr_rewards(
     trajectory_list,
     config,
-    episode_rewards
+    episode_rewards,
+    contribution_coeffs=None
 ):
+    """
+    处理轨迹的RLVMR奖励
+
+    Args:
+        trajectory_list: 轨迹列表
+        config: 配置对象
+        episode_rewards: 每个轨迹的episode奖励
+        contribution_coeffs: 每个轨迹的贡献系数，用于信用分配
+            当启用信用分配时，planning_reward = coef * contribution_coeff * outcome_reward
+            monitor_reward = coef * (1 - contribution_coeff) * outcome_reward
+    """
     planning_reward_values = []
     monitor_reward_values = []
+
+    # 检查是否启用信用分配
+    use_credit_assignment = getattr(config.algorithm.rlvmr, 'use_credit_assignment', False)
+    credit_assignment_coef = getattr(config.algorithm.rlvmr, 'credit_assignment_coef', 1.0)
+
     for traj_idx, trajectory in enumerate(trajectory_list):
         is_success = episode_rewards[traj_idx] > 0
+        outcome_reward = episode_rewards[traj_idx]  # 结果奖励值
+
+        # 获取该轨迹的贡献系数
+        contribution_coeff = 0.5  # 默认值为0.5（平均分配）
+        if contribution_coeffs is not None and traj_idx < len(contribution_coeffs):
+            contribution_coeff = contribution_coeffs[traj_idx]
+
         planning_count = 0
         monitor_count = 0
         total_step = 0
@@ -102,8 +126,13 @@ def process_trajectory_rlvmr_rewards(
                     step_data["rlvmr_tag_type"] = "<planning>"
                     planning_count += 1
                     if is_success:
-                        step_data['rlvmr_step_reward'] = torch.tensor(config.algorithm.rlvmr.planning_reward)
-                        planning_reward_values.append(config.algorithm.rlvmr.planning_reward)
+                        if use_credit_assignment:
+                            # 信用分配：planning获得 contribution_coeff 比例的奖励
+                            planning_reward = credit_assignment_coef * contribution_coeff * outcome_reward
+                        else:
+                            planning_reward = config.algorithm.rlvmr.planning_reward
+                        step_data['rlvmr_step_reward'] = torch.tensor(planning_reward)
+                        planning_reward_values.append(planning_reward)
                     else:
                         step_data['rlvmr_step_reward'] = torch.tensor(0.0)
                         planning_reward_values.append(0)
@@ -114,8 +143,13 @@ def process_trajectory_rlvmr_rewards(
                     step_data["rlvmr_tag_type"] = "<monitor>"
                     monitor_count += 1
                     if is_success:
-                        step_data['rlvmr_step_reward'] = torch.tensor(config.algorithm.rlvmr.planning_reward)
-                        monitor_reward_values.append(config.algorithm.rlvmr.planning_reward)
+                        if use_credit_assignment:
+                            # 信用分配：monitor获得 (1 - contribution_coeff) 比例的奖励
+                            monitor_reward = credit_assignment_coef * (1 - contribution_coeff) * outcome_reward
+                        else:
+                            monitor_reward = config.algorithm.rlvmr.planning_reward
+                        step_data['rlvmr_step_reward'] = torch.tensor(monitor_reward)
+                        monitor_reward_values.append(monitor_reward)
                     else:
                         step_data['rlvmr_step_reward'] = torch.tensor(0.0)
                         monitor_reward_values.append(0)

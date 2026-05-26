@@ -193,6 +193,8 @@ algorithm:
     reflection_reward: 1.0 
     step_advantage_w: 0.5
     mode: "mean_std_norm"  # "mean_norm" or "mean_std_norm"
+    use_credit_assignment: False  # 是否启用信用分配
+    credit_assignment_coef: 1.0  # 信用分配系数，planning_reward = coef * contribution_coeff * outcome_reward
   filter_groups: # DAPO from https://arxiv.org/abs/2503.14476
     enable: False
     max_num_gen_batches: 10
