@@ -525,8 +525,11 @@ class TrajectoryCollector:
 
         # 计算贡献系数（用于信用分配）
         contribution_coeffs = None
-        if self.config.algorithm.rlvmr.enable and getattr(self.config.algorithm.rlvmr, 'use_credit_assignment', False):
-            _, _, contribution_coeffs = compute_contribution_coeffs(total_batch_list)
+        traj_G, traj_G_normalized, traj_contribution_coeff = None, None, None
+        if self.config.algorithm.rlvmr.enable:
+            traj_G, traj_G_normalized, traj_contribution_coeff = compute_contribution_coeffs(total_batch_list)
+            if getattr(self.config.algorithm.rlvmr, 'use_credit_assignment', False):
+                contribution_coeffs = traj_contribution_coeff
 
         # add rlvmr rewards into total_batch_list
         if self.config.algorithm.rlvmr.enable:
@@ -561,5 +564,18 @@ class TrajectoryCollector:
                 global_step=global_step,
                 contribution_coeffs=contribution_coeffs,
             )
+
+        # 添加信息增益统计到 meta_info
+        if traj_G is not None and len(traj_G) > 0:
+            gen_batch_output.meta_info["info_gain_stats"] = {
+                "G_mean": float(np.mean(traj_G)),
+                "G_std": float(np.std(traj_G)),
+                "G_min": float(np.min(traj_G)),
+                "G_max": float(np.max(traj_G)),
+                "G_normalized_mean": float(np.mean(traj_G_normalized)) if traj_G_normalized is not None else 0.0,
+                "G_normalized_std": float(np.std(traj_G_normalized)) if traj_G_normalized is not None else 0.0,
+                "contribution_coeff_mean": float(np.mean(traj_contribution_coeff)) if traj_contribution_coeff is not None else 0.0,
+                "contribution_coeff_std": float(np.std(traj_contribution_coeff)) if traj_contribution_coeff is not None else 0.0,
+            }
 
         return gen_batch_output

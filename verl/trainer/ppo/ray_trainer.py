@@ -1053,6 +1053,20 @@ class RayPPOTrainer(object):
                 n_gpus = self.resource_pool_manager.get_n_gpus()
                 metrics.update(compute_throughout_metrics(batch=batch, timing_raw=timing_raw, n_gpus=n_gpus))
 
+                # 添加信息增益统计到 metrics
+                if "info_gain_stats" in batch.meta_info:
+                    info_gain_stats = batch.meta_info["info_gain_stats"]
+                    metrics.update({
+                        "info_gain/G_mean": info_gain_stats.get("G_mean", 0.0),
+                        "info_gain/G_std": info_gain_stats.get("G_std", 0.0),
+                        "info_gain/G_min": info_gain_stats.get("G_min", 0.0),
+                        "info_gain/G_max": info_gain_stats.get("G_max", 0.0),
+                        "info_gain/G_normalized_mean": info_gain_stats.get("G_normalized_mean", 0.0),
+                        "info_gain/G_normalized_std": info_gain_stats.get("G_normalized_std", 0.0),
+                        "info_gain/contribution_coeff_mean": info_gain_stats.get("contribution_coeff_mean", 0.0),
+                        "info_gain/contribution_coeff_std": info_gain_stats.get("contribution_coeff_std", 0.0),
+                    })
+
                 # TODO: make a canonical logger that supports various backend
                 logger.log(data=metrics, step=self.global_steps)
 
