@@ -31,6 +31,55 @@ class TrajectoryLogger:
 
         success_rates = success.get('success_rate', np.zeros(len(total_batch_list)))
 
+        # 首先收集所有轨迹的 logprob_diff 以计算组内统计量
+        traj_logprob_diffs = []
+        for i in range(len(total_batch_list)):
+            steps = total_batch_list[i]
+            if not steps:
+                traj_logprob_diffs.append([])
+                continue
+            active_steps = [s for s in steps if s.get('active_masks', False)]
+            if not active_steps:
+                traj_logprob_diffs.append([])
+                continue
+            logprob_diffs = []
+            for step in active_steps:
+                logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
+                tag_type = step.get('rlvmr_tag_type', 'none')
+                if tag_type == '<monitor>':
+                    logprob_diffs.append(logprob_diff)
+            traj_logprob_diffs.append(logprob_diffs)
+
+        # 计算所有轨迹的平均信息增益 G
+        traj_G = []
+        for diffs in traj_logprob_diffs:
+            if diffs:
+                G = np.mean(diffs)
+            else:
+                G = 0.0
+            traj_G.append(G)
+
+        # 计算组内标准化参数
+        all_G_values = [G for G in traj_G if G != 0.0]
+        if all_G_values:
+            G_mean = np.mean(all_G_values)
+            G_std = np.std(all_G_values)
+        else:
+            G_mean = 0.0
+            G_std = 1.0
+
+        # 计算标准化 G 和贡献系数（sigmoid）
+        traj_G_normalized = []
+        traj_contribution_coeff = []
+        for G in traj_G:
+            if G_std > 0:
+                G_normalized = (G - G_mean) / G_std
+            else:
+                G_normalized = 0.0
+            contribution_coeff = 1 / (1 + np.exp(-G_normalized))
+            traj_G_normalized.append(G_normalized)
+            traj_contribution_coeff.append(contribution_coeff)
+
         for i in range(len(total_batch_list)):
             self._episode_counter += 1
             steps = total_batch_list[i]
@@ -73,6 +122,11 @@ class TrajectoryLogger:
                     'valid_steps': valid_count,
                     'invalid_steps': invalid_count,
                     'valid_action_ratio': round(valid_ratio, 4),
+                },
+                'info_gain': {
+                    'G': round(traj_G[i], 6),
+                    'G_normalized': round(traj_G_normalized[i], 6),
+                    'contribution_coeff': round(traj_contribution_coeff[i], 6),
                 },
                 'steps': [],
             }
@@ -220,6 +274,7 @@ class TrajectoryLogger:
             'valid_steps', 'invalid_steps', 'valid_action_ratio',
             'planning_count', 'explore_count', 'reflection_count', 'monitor_count',
             'monitor_logprob_with_mean', 'monitor_logprob_without_mean', 'monitor_logprob_diff_mean',
+            'info_gain_G', 'info_gain_G_normalized', 'info_gain_contribution_coeff',
         ]
         with open(summary_path, 'a', newline='', encoding='utf-8') as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -264,6 +319,9 @@ class TrajectoryLogger:
                 'monitor_logprob_with_mean': round(monitor_logprob_with_mean, 6),
                 'monitor_logprob_without_mean': round(monitor_logprob_without_mean, 6),
                 'monitor_logprob_diff_mean': round(monitor_logprob_diff_mean, 6),
+                'info_gain_G': episode_log['info_gain']['G'],
+                'info_gain_G_normalized': episode_log['info_gain']['G_normalized'],
+                'info_gain_contribution_coeff': episode_log['info_gain']['contribution_coeff'],
             })
 
     def _save_run_metadata(self):
