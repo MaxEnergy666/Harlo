@@ -13,7 +13,7 @@ from typing import List, Dict, Tuple, Any, Optional, Union
 
 from rlvmr import core_rlvmr
 from agent_system.multi_turn_rollout.trajectory_logger import TrajectoryLogger, compute_contribution_coeffs
-from agent_system.multi_turn_rollout.info_gain_utils import compute_monitor_logprob_with_without_planning
+from agent_system.multi_turn_rollout.info_gain_utils import compute_all_monitor_logprobs
 
 
 class TrajectoryCollector:
@@ -345,27 +345,44 @@ class TrajectoryCollector:
 
             text_actions = self.tokenizer.batch_decode(batch.batch['responses'], skip_special_tokens=True)
 
-            # 计算 monitor 标签的 log_prob（有 planning vs 无 planning）
+            # 收集需要计算 log_prob 的数据（延迟计算）
             current_batch_size = len(text_actions)
-            if _step > 0:  # monitor 只在非第一步出现
-                # 获取 raw_prompts（在 pop 之前从 batch 获取）
-                raw_prompts = batch.non_tensor_batch.get('raw_prompt', [])
-                logprob_with, logprob_without, logprob_diff = compute_monitor_logprob_with_without_planning(
-                    batch_input=batch_input,
-                    batch_output=batch_output,
-                    text_actions=text_actions,
-                    raw_prompts=raw_prompts,
-                    actor_rollout_wg=actor_rollout_wg,
-                    tokenizer=self.tokenizer,
-                    temperature=batch_input.meta_info.get('temperature', 1.0)
-                )
-                batch.non_tensor_batch['monitor_logprob_with'] = np.array(logprob_with, dtype=np.float32)
-                batch.non_tensor_batch['monitor_logprob_without'] = np.array(logprob_without, dtype=np.float32)
-                batch.non_tensor_batch['monitor_logprob_diff'] = np.array(logprob_diff, dtype=np.float32)
-            else:
-                batch.non_tensor_batch['monitor_logprob_with'] = np.zeros(current_batch_size, dtype=np.float32)
-                batch.non_tensor_batch['monitor_logprob_without'] = np.zeros(current_batch_size, dtype=np.float32)
-                batch.non_tensor_batch['monitor_logprob_diff'] = np.zeros(current_batch_size, dtype=np.float32)
+            raw_prompts = batch.non_tensor_batch.get('raw_prompt', [])
+
+            # 为每个样本存储计算 log_prob 所需的数据
+            monitor_logprob_data = []
+            for i in range(current_batch_size):
+                has_monitor = '<monitor>' in text_actions[i] and '</monitor>' in text_actions[i]
+                if has_monitor and _step > 0:  # monitor 只在非第一步出现
+                    # 获取 observation 文本
+                    if i < len(raw_prompts) and raw_prompts[i] is not None:
+                        raw_prompt = raw_prompts[i]
+                        if isinstance(raw_prompt, np.ndarray):
+                            raw_prompt = raw_prompt.tolist()
+                        if isinstance(raw_prompt, list) and len(raw_prompt) > 0:
+                            if isinstance(raw_prompt[0], dict):
+                                obs_content = raw_prompt[0].get('content', '')
+                            else:
+                                obs_content = str(raw_prompt[0])
+                        else:
+                            obs_content = str(raw_prompt)
+                    else:
+                        obs_content = ""
+
+                    monitor_logprob_data.append({
+                        'traj_idx': i,
+                        'obs_content': obs_content,
+                        'response_ids': batch_output.batch['responses'][i].cpu().numpy(),
+                        'temperature': batch_input.meta_info.get('temperature', 1.0)
+                    })
+                else:
+                    monitor_logprob_data.append(None)
+
+            batch.non_tensor_batch['monitor_logprob_data'] = np.array(monitor_logprob_data, dtype=object)
+            # 临时填充0，稍后统一计算
+            batch.non_tensor_batch['monitor_logprob_with'] = np.zeros(current_batch_size, dtype=np.float32)
+            batch.non_tensor_batch['monitor_logprob_without'] = np.zeros(current_batch_size, dtype=np.float32)
+            batch.non_tensor_batch['monitor_logprob_diff'] = np.zeros(current_batch_size, dtype=np.float32)
 
             next_obs, rewards, dones, infos = envs.step(text_actions)
 
@@ -412,9 +429,16 @@ class TrajectoryCollector:
         success: Dict[str, np.ndarray] = envs.success_evaluator(
                     total_infos=total_infos,
                     total_batch_list=total_batch_list,
-                    episode_rewards=episode_rewards, 
+                    episode_rewards=episode_rewards,
                     episode_lengths=episode_lengths,
                     )
+
+        # 在 rollout 完成后，统一计算所有 monitor 步骤的 log_prob
+        compute_all_monitor_logprobs(
+            total_batch_list=total_batch_list,
+            actor_rollout_wg=actor_rollout_wg,
+            tokenizer=self.tokenizer,
+        )
 
         return total_batch_list, episode_rewards, episode_lengths, success, traj_uid
 
