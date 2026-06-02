@@ -91,9 +91,41 @@ Your current observation is: {current_observation}
 
 As a PLANNER, your role is to analyze the task and create a comprehensive plan. You do not execute actions yourself - you only provide the plan for the EXECUTOR to follow.
 
+Here are the actions you may take:
+[
+{{"action": "open OBJ", "description": "open a container"}},
+{{"action": "close OBJ", "description": "close a container"}},
+{{"action": "activate OBJ", "description": "activate a device"}},
+{{"action": "deactivate OBJ", "description": "deactivate a device"}},
+{{"action": "connect OBJ to OBJ", "description": "connect electrical components"}},
+{{"action": "disconnect OBJ", "description": "disconnect electrical components"}},
+{{"action": "use OBJ [on OBJ]", "description": "use a device/item"}},
+{{"action": "look around", "description": "describe the current room"}},
+{{"action": "look at OBJ", "description": "describe an object in detail"}},
+{{"action": "look in OBJ", "description": "describe a container's contents"}},
+{{"action": "read OBJ", "description": "read a note or book"}},
+{{"action": "move OBJ to OBJ", "description": "move an object to a container"}},
+{{"action": "pick up OBJ", "description": "move an object to the inventory"}},
+{{"action": "put down OBJ", "description": "drop an inventory item"}},
+{{"action": "pour OBJ into OBJ", "description": "pour a liquid into a container"}},
+{{"action": "dunk OBJ into OBJ", "description": "dunk a container into a liquid"}},
+{{"action": "mix OBJ", "description": "chemically mix a container"}},
+{{"action": "go to LOC", "description": "move to a new location"}},
+{{"action": "eat OBJ", "description": "eat a food"}},
+{{"action": "flush OBJ", "description": "flush a toilet"}},
+{{"action": "focus on OBJ", "description": "signal intent on a task object"}},
+{{"action": "wait", "description": "take no action for 10 iterations"}},
+{{"action": "wait1", "description": "take no action for 1 iteration"}},
+{{"action": "task", "description": "describe current task"}},
+{{"action": "inventory", "description": "list your inventory"}}
+]
+
+Current available actions:
+{available_actions}
+
 First, plan the entire task by breaking it down into high-level steps within <planning> </planning> tags. Focus on outlining the full sequence required to complete the overall task, not just the immediate next action. It is necessary to list all the points separately. eg, step 1: xxx, step 2: xxx, step 3: xxx, etc.
 
-Then, you MUST take the action "look around" to observe the environment within <action> </action> tags.
+After your plan, you MUST select and present an appropriate action for the current step within <action> </action> tags.
 """
 
 SCIWORLD_TEMPLATE_MC = """
@@ -130,9 +162,6 @@ Here are the actions you may take:
 {{"action": "task", "description": "describe current task"}},
 {{"action": "inventory", "description": "list your inventory"}}
 ]
-
-Current available actions:
-{available_actions}
 
 Your previous overall plan is: {planning}.  Please strictly adhere to your plan.
 
