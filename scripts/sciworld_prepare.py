@@ -64,7 +64,6 @@ for idx, traj in enumerate(sciworld_dataset):
 logger.info(f"Filtered trajectories (len < 30): {len(trajs)} / {len(sciworld_dataset)}")
 random.shuffle(trajs)
 logger.info("Trajectories shuffled")
-trajs = trajs[:3]
 
 def llm(prompt, model, temperature=0.0, max_tokens=1024, retries=3):
     for attempt in range(retries):
