@@ -122,6 +122,7 @@ def process_trajectory_rlvmr_rewards(
             has_explore = '<explore>' in full_output and '</explore>' in full_output
             has_reflection = '<reflection>' in full_output and '</reflection>' in full_output
             if step_idx == 0:
+                # 第一步：必须有 planning，且不能有其他 reasoning 标签
                 if has_planning and not has_monitor and not has_explore and not has_reflection:
                     step_data["rlvmr_tag_type"] = "<planning>"
                     planning_count += 1
@@ -139,15 +140,21 @@ def process_trajectory_rlvmr_rewards(
                 else:
                     step_data['rlvmr_step_reward'] = torch.tensor(config.algorithm.rlvmr.format_reward)
             else:
-                if has_monitor and not has_planning and not has_explore and not has_reflection:
-                    step_data["rlvmr_tag_type"] = "<monitor>"
+                # 后续步骤：不强制要求 monitor 标签，只要没有 planning/explore/reflection 即可
+                # 这些步骤被视为 executor 步骤（直接输出 action）
+                if not has_planning and not has_explore and not has_reflection:
+                    # 可选：检测是否有 monitor 标签来区分
+                    if has_monitor:
+                        step_data["rlvmr_tag_type"] = "<monitor>"
+                    else:
+                        step_data["rlvmr_tag_type"] = "executor"  # 直接输出 action，无 reasoning 标签
                     monitor_count += 1
                     if is_success:
                         if use_credit_assignment:
-                            # 信用分配：monitor获得 (1 - contribution_coeff) 比例的奖励
+                            # 信用分配：executor/monitor 步骤获得 (1 - contribution_coeff) 比例的奖励
                             monitor_reward = credit_assignment_coef * (1 - contribution_coeff) * outcome_reward
                         else:
-                            monitor_reward = config.algorithm.rlvmr.planning_reward
+                            monitor_reward = config.algorithm.rlvmr.monitor_reward if hasattr(config.algorithm.rlvmr, 'monitor_reward') else config.algorithm.rlvmr.planning_reward
                         step_data['rlvmr_step_reward'] = torch.tensor(monitor_reward)
                         monitor_reward_values.append(monitor_reward)
                     else:

@@ -350,10 +350,11 @@ class TrajectoryCollector:
             raw_prompts = batch.non_tensor_batch.get('raw_prompt', [])
 
             # 为每个样本存储计算 log_prob 所需的数据
+            # 对于 meta_think 模式，非第一步都计算 log_prob（不再强制要求 monitor 标签）
             monitor_logprob_data = []
             for i in range(current_batch_size):
-                has_monitor = '<monitor>' in text_actions[i] and '</monitor>' in text_actions[i]
-                if has_monitor and _step > 0:  # monitor 只在非第一步出现
+                # 非第一步且 meta_think 模式下，收集 log_prob 数据
+                if _step > 0:
                     # 获取 observation 文本
                     if i < len(raw_prompts) and raw_prompts[i] is not None:
                         raw_prompt = raw_prompts[i]

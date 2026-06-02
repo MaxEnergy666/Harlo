@@ -119,8 +119,8 @@ def merge(res, traj):
         print(f"Length mismatch: {len(res)} vs {len(traj)}")
         return False, None
 
-    if "action" not in res[0] or "reason" not in res[0]:
-        print("Missing 'action' or 'reason' in the response structure.")
+    if "action" not in res[0]:
+        print("Missing 'action' in the response structure.")
         return False, None
 
     output = []
@@ -128,13 +128,12 @@ def merge(res, traj):
         if a["action"] != b["action"]:
             print(f"Action mismatch: {a['action']} vs {b['action']}")
             return False, None
-        if not a["reason"].startswith("<"):
-            print(f"Invalid reason format: {a['reason']}")
-            return False, None
+        # 第一步需要 planning，后续步骤不需要
+        reason = a.get("reason", "")
         output.append(
             {
                 "obs": b["observation"],
-                "reason": a["reason"],
+                "reason": reason,
                 "action": a["action"],
             }
         )
@@ -169,21 +168,30 @@ for traj_idx, traj in enumerate(trajs[:NUM_TRAJS]):
             if (i + 1) % 10 == 0 or i == 0:
                 logger.debug(f"Processing step {i + 1}/{len(res)}")
             if i == 0:
+                # 第一步：PLANNER 角色 - 输出 planning + look around action
                 prompt = SCIWORLD_TEMPLATE_NO_HIS_CS.format(
                     task_description=traj["task"],
                     current_observation=item["obs"],
                 )
+                # 第一步的 response：planning + action
+                if item["reason"] and "<planning>" in item["reason"]:
+                    current_planning = re.search(
+                        r"<planning>(.*?)</planning>", item["reason"], re.DOTALL
+                    )
+                    if current_planning:
+                        latest_planning = current_planning.group(1).strip()
+                    response = f"{item['reason']}\n<action>{item['action']}</action>\n"
+                else:
+                    # 如果没有 planning，使用默认格式
+                    response = f"<planning>Step 1: Analyze the task. Step 2: Explore the environment. Step 3: Execute the plan.</planning>\n<action>{item['action']}</action>\n"
             else:
+                # 后续步骤：EXECUTOR 角色 - 只输出 action
                 action_history = "\n".join(
                     [
                         f"[Observation {j + 1}: '{res[j]['obs']}', Action {j + 1}: '{res[j]['action']}']"
                         for j in range(i)
                     ]
                 )
-                history_think_length = min(3, i)
-                action_history += "\n- recent reasoning process: \n"
-                for j in range(i - history_think_length, i):
-                    action_history += f"[Observation {j + 1}: {res[j]['obs']}, output: '{res[j]['reason']} <action>{res[j]['action']}</action>']\n"
                 prompt = SCIWORLD_TEMPLATE_CS.format(
                     task_description=traj["task"],
                     step_count=i,
@@ -193,16 +201,8 @@ for traj_idx, traj in enumerate(trajs[:NUM_TRAJS]):
                     current_observation=item["obs"],
                     planning=latest_planning,
                 )
-
-            if "<planning>" in item["reason"]:
-                current_planning = re.search(
-                    r"<planning>(.*?)</planning>", item["reason"], re.DOTALL
-                )
-                if current_planning:
-                    latest_planning = current_planning.group(1).strip()
-                else:
-                    pass
-            response = f"{item['reason']}\n<action>{item['action']}</action>\n"
+                # 后续步骤的 response：只包含 action，不包含 reasoning
+                response = f"<action>{item['action']}</action>\n"
 
             step_level_data.append(
                 {

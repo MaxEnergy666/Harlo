@@ -33,11 +33,10 @@ def compute_contribution_coeffs(total_batch_list):
             traj_logprob_diffs.append([])
             continue
         logprob_diffs = []
-        for step in active_steps:
+        for step_idx, step in enumerate(active_steps):
             logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
-            # 直接检查 full_output 中是否包含 <monitor> 标签，不依赖 rlvmr_tag_type
-            full_output = step.get('full_output', '')
-            if '<monitor>' in full_output and '</monitor>' in full_output:
+            # 非第一步都计入信息增益计算（不再强制要求 monitor 标签）
+            if step_idx > 0:
                 logprob_diffs.append(logprob_diff)
         traj_logprob_diffs.append(logprob_diffs)
 
@@ -286,8 +285,13 @@ class TrajectoryLogger:
             return 'planning_in_success' if is_success else 'planning_in_failure'
         elif tag_type == '<monitor>':
             return 'monitor_in_success' if is_success else 'monitor_in_failure'
+        elif tag_type == '<explore>':
+            return 'explore_in_success' if is_success else 'explore_in_failure'
+        elif tag_type == '<reflection>':
+            return 'reflection_in_success' if is_success else 'reflection_in_failure'
         elif tag_type == 'none':
-            return 'invalid_tag_format'
+            # 没有使用 reasoning 标签，直接输出 action
+            return 'direct_action'
         return 'none'
 
     def _append_summary_row(self, episode_log, summary_path):

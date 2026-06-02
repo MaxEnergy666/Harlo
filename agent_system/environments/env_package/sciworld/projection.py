@@ -33,10 +33,12 @@ def sciworld_projection(actions: List[str], available_actions=None, meta_think=F
             has_reflection = "<reflection>" in original_str and "</reflection>" in original_str
             has_monitor = "<monitor>" in original_str and "</monitor>" in original_str
             if current_step_idx == 0:
+                # First step: must have planning, no other reasoning tags
                 if not has_planning or has_explore or has_reflection or has_monitor:
                     valids[i] = 0
             else:
-                if not has_monitor or has_planning or has_explore or has_reflection:
+                # Subsequent steps: no planning/explore/reflection allowed, monitor is optional
+                if has_planning or has_explore or has_reflection:
                     valids[i] = 0
         else:
             think_start_idx = original_str.find("<think>")

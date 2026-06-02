@@ -1,7 +1,7 @@
 """
 信息增量相关工具函数
 
-用于计算 monitor 标签输出在不同输入条件下的 log_prob 差异
+用于计算非第一步输出在不同输入条件下的 log_prob 差异（有 planning vs 无 planning）
 """
 
 import numpy as np
@@ -17,7 +17,7 @@ def compute_all_monitor_logprobs(
     tokenizer,
 ) -> None:
     """
-    在 rollout 完成后，统一计算所有 monitor 步骤的 log_prob
+    在 rollout 完成后，统一计算所有非第一步的 log_prob（用于信息增益计算）
 
     Args:
         total_batch_list: 所有轨迹的列表
@@ -26,7 +26,7 @@ def compute_all_monitor_logprobs(
     """
     from verl.protocol import pad_dataproto_to_divisor, unpad_dataproto
 
-    # 收集所有需要计算 log_prob 的 monitor 步骤
+    # 收集所有需要计算 log_prob 的非第一步步骤
     all_monitor_steps = []
     for traj_idx, trajectory in enumerate(total_batch_list):
         for step_idx, step_data in enumerate(trajectory):
@@ -179,10 +179,10 @@ def remove_planning_from_observation(obs_text: str) -> str:
     """
     从 observation 中移除 planning 部分
 
-    移除 "Your previous overall plan is:" 到 "Now it's your turn to take an action" 之间的内容
+    移除 "Your previous overall plan is:" 到 "As an EXECUTOR, your role is to execute actions based on the plan provided by the PLANNER." 之间的内容
     """
     start_marker = "Your previous overall plan is:"
-    end_marker = "Now it's your turn to take an action"
+    end_marker = "As an EXECUTOR, your role is to execute actions based on the plan provided by the PLANNER."
 
     if start_marker in obs_text and end_marker in obs_text:
         start_idx = obs_text.find(start_marker)
@@ -206,7 +206,7 @@ def compute_monitor_logprob_with_without_planning(
     temperature: float = 1.0
 ) -> Tuple[List[float], List[float], List[float]]:
     """
-    计算 monitor 标签输出的 log_prob，分别在有 planning 和没有 planning 的条件下
+    计算非第一步输出的 log_prob，分别在有 planning 和没有 planning 的条件下
 
     Args:
         batch_input: 输入 batch（包含原始 observation）
@@ -229,11 +229,8 @@ def compute_monitor_logprob_with_without_planning(
     logprob_without = [0.0] * batch_size
     logprob_diff = [0.0] * batch_size
 
-    # 找出包含 monitor 标签的样本
-    monitor_indices = []
-    for i, text in enumerate(text_actions):
-        if "<monitor>" in text and "</monitor>" in text:
-            monitor_indices.append(i)
+    # 处理所有样本（不再限制只处理包含 monitor 标签的样本）
+    monitor_indices = list(range(batch_size))
 
     if not monitor_indices:
         return logprob_with, logprob_without, logprob_diff
