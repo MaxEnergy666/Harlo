@@ -151,8 +151,8 @@ def process_trajectory_rlvmr_rewards(
                     monitor_count += 1
                     if is_success:
                         if use_credit_assignment:
-                            # 信用分配：executor/monitor 步骤获得 (1 - contribution_coeff) 比例的奖励
-                            monitor_reward = credit_assignment_coef * (1 - contribution_coeff) * outcome_reward
+                            # executor/monitor 步骤获得完整结果奖励
+                            monitor_reward = credit_assignment_coef * outcome_reward
                         else:
                             monitor_reward = config.algorithm.rlvmr.monitor_reward if hasattr(config.algorithm.rlvmr, 'monitor_reward') else config.algorithm.rlvmr.planning_reward
                         step_data['rlvmr_step_reward'] = torch.tensor(monitor_reward)
