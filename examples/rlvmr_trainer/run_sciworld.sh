@@ -3,7 +3,7 @@ ENGINE=${1:-vllm}
 export VLLM_ATTENTION_BACKEND=XFORMERS
 
 train_data_size=16
-val_data_size=128
+val_data_size=2
 group_size=8
 
 source /etc/network_turbo
@@ -30,11 +30,11 @@ python3 -m verl.trainer.main_ppo \
     data.train_batch_size=$train_data_size \
     data.val_batch_size=$val_data_size \
     data.max_prompt_length=6000 \
-    data.max_response_length=1024 \
+    data.max_response_length=512 \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.return_raw_chat=True \
-    actor_rollout_ref.model.path=/root/autodl-tmp/cold_start/sciworld/qwen1.5b/global_step_70 \
+    actor_rollout_ref.model.path=/root/autodl-fs/plan-exec-sciworld-qwen1.5b-cold_start \
     actor_rollout_ref.actor.optim.lr=1e-6 \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=256 \
@@ -68,13 +68,13 @@ python3 -m verl.trainer.main_ppo \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_sciworld' \
-    trainer.experiment_name='rlvmr_qwen2.5-1.5b_L0' \
-    trainer.default_local_dir=/root/autodl-tmp/rlvmr-sciworld-qwen1.5b \
+    trainer.experiment_name='ours_qwen2.5-1.5b_L0_0609' \
+    trainer.default_local_dir=/root/autodl-tmp/ours_qwen2.5-1.5b_L0_0609 \
     trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.resume_mode=auto \
-    trainer.save_freq=999 \
-    trainer.test_freq=5 \
+    trainer.save_freq=50 \
+    trainer.test_freq=-1 \
     trainer.total_epochs=100 \
-    trainer.val_before_train=True \
+    trainer.val_before_train=False \
     log.trajectory_dir=/root/EXPERIMENT.TA.Webshop/logs $@
