@@ -9,29 +9,62 @@ import numpy as np
 from collections import defaultdict
 
 
+def extract_planning_length(step):
+    """
+    从步骤中提取 <planning> 标签内的内容长度
+
+    Args:
+        step: 轨迹步骤数据
+
+    Returns:
+        planning_length: planning 内容的长度（字符数），如果没有 planning 则返回 1.0 避免除零
+    """
+    full_output = step.get('full_output', '')
+    if not full_output:
+        return 1.0
+
+    # 查找 <planning> 标签内容
+    match = re.search(r'<planning>(.*?)</planning>', full_output, re.DOTALL)
+    if match:
+        planning_content = match.group(1).strip()
+        return max(len(planning_content), 1.0)  # 至少为 1.0 避免除零
+    return 1.0  # 如果没有 planning 标签，返回 1.0 避免除零
+
+
 def compute_contribution_coeffs(total_batch_list):
     """
     计算每个轨迹的贡献系数（contribution_coeff）
+    使用单位长度的 G（G 除以 planning 长度）进行标准化和归一化
 
     Args:
         total_batch_list: 轨迹列表
 
     Returns:
-        traj_G: 每个轨迹的平均信息增益
-        traj_G_normalized: 标准化后的 G
-        traj_contribution_coeff: 贡献系数（sigmoid 标准化后的 G）
+        traj_G: 每个轨迹的平均信息增益（原始 G）
+        traj_G_normalized: 标准化后的单位长度 G
+        traj_contribution_coeff: 贡献系数（sigmoid 标准化后的单位长度 G）
+        traj_G_per_length: 单位长度的 G（G / planning_length）
     """
     # 首先收集所有轨迹的 logprob_diff 以计算组内统计量
     traj_logprob_diffs = []
+    traj_planning_lengths = []
+
     for i in range(len(total_batch_list)):
         steps = total_batch_list[i]
         if not steps:
             traj_logprob_diffs.append([])
+            traj_planning_lengths.append(1.0)
             continue
         active_steps = [s for s in steps if s.get('active_masks', False)]
         if not active_steps:
             traj_logprob_diffs.append([])
+            traj_planning_lengths.append(1.0)
             continue
+
+        # 提取 planning 长度（从第一步提取，通常是 planning 步骤）
+        planning_length = extract_planning_length(active_steps[0])
+        traj_planning_lengths.append(planning_length)
+
         logprob_diffs = []
         for step_idx, step in enumerate(active_steps):
             logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
@@ -49,28 +82,33 @@ def compute_contribution_coeffs(total_batch_list):
             G = 0.0
         traj_G.append(G)
 
-    # 计算组内标准化参数
-    all_G_values = [g for g in traj_G if g != 0.0]
-    if all_G_values:
-        G_mean = np.mean(all_G_values)
-        G_std = np.std(all_G_values)
+    # 计算单位长度的 G
+    traj_G_per_length = []
+    for G, planning_length in zip(traj_G, traj_planning_lengths):
+        traj_G_per_length.append(G / planning_length)
+
+    # 计算组内标准化参数（基于单位长度的 G）
+    all_G_per_length_values = [g for g in traj_G_per_length if g != 0.0]
+    if all_G_per_length_values:
+        G_mean = np.mean(all_G_per_length_values)
+        G_std = np.std(all_G_per_length_values)
     else:
         G_mean = 0.0
         G_std = 1.0
 
-    # 计算标准化 G 和贡献系数（sigmoid）
+    # 计算标准化 G 和贡献系数（sigmoid）基于单位长度的 G
     traj_G_normalized = []
     traj_contribution_coeff = []
-    for G in traj_G:
+    for G_per_length in traj_G_per_length:
         if G_std > 0:
-            G_normalized = (G - G_mean) / G_std
+            G_normalized = (G_per_length - G_mean) / G_std
         else:
             G_normalized = 0.0
         contribution_coeff = 1 / (1 + np.exp(-G_normalized))
         traj_G_normalized.append(G_normalized)
         traj_contribution_coeff.append(contribution_coeff)
 
-    return traj_G, traj_G_normalized, traj_contribution_coeff
+    return traj_G, traj_G_normalized, traj_contribution_coeff, traj_G_per_length
 
 
 class TrajectoryLogger:
@@ -97,10 +135,10 @@ class TrajectoryLogger:
 
         # 计算贡献系数（如果未提供）
         if contribution_coeffs is None:
-            traj_G, traj_G_normalized, traj_contribution_coeff = compute_contribution_coeffs(total_batch_list)
+            traj_G, traj_G_normalized, traj_contribution_coeff, traj_G_per_length = compute_contribution_coeffs(total_batch_list)
         else:
             # 如果提供了 contribution_coeffs，需要重新计算 G 和 G_normalized
-            traj_G, traj_G_normalized, _ = compute_contribution_coeffs(total_batch_list)
+            traj_G, traj_G_normalized, _, traj_G_per_length = compute_contribution_coeffs(total_batch_list)
             traj_contribution_coeff = contribution_coeffs
 
         for i in range(len(total_batch_list)):
@@ -150,6 +188,7 @@ class TrajectoryLogger:
                     'G': round(traj_G[i], 6),
                     'G_normalized': round(traj_G_normalized[i], 6),
                     'contribution_coeff': round(traj_contribution_coeff[i], 6),
+                    'G_per_length': round(traj_G_per_length[i], 6) if traj_G_per_length is not None and i < len(traj_G_per_length) else 0.0,
                 },
                 'steps': [],
             }
@@ -302,7 +341,7 @@ class TrajectoryLogger:
             'valid_steps', 'invalid_steps', 'valid_action_ratio',
             'planning_count', 'explore_count', 'reflection_count', 'monitor_count',
             'monitor_logprob_with_mean', 'monitor_logprob_without_mean', 'monitor_logprob_diff_mean',
-            'info_gain_G', 'info_gain_G_normalized', 'info_gain_contribution_coeff',
+            'info_gain_G', 'info_gain_G_normalized', 'info_gain_contribution_coeff', 'info_gain_G_per_length',
         ]
         with open(summary_path, 'a', newline='', encoding='utf-8') as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -350,6 +389,7 @@ class TrajectoryLogger:
                 'info_gain_G': episode_log['info_gain']['G'],
                 'info_gain_G_normalized': episode_log['info_gain']['G_normalized'],
                 'info_gain_contribution_coeff': episode_log['info_gain']['contribution_coeff'],
+                'info_gain_G_per_length': episode_log['info_gain']['G_per_length'],
             })
 
     def _save_run_metadata(self):

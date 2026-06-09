@@ -550,9 +550,9 @@ class TrajectoryCollector:
 
         # 计算贡献系数（用于信用分配）
         contribution_coeffs = None
-        traj_G, traj_G_normalized, traj_contribution_coeff = None, None, None
+        traj_G, traj_G_normalized, traj_contribution_coeff, traj_G_per_length = None, None, None, None
         if self.config.algorithm.rlvmr.enable:
-            traj_G, traj_G_normalized, traj_contribution_coeff = compute_contribution_coeffs(total_batch_list)
+            traj_G, traj_G_normalized, traj_contribution_coeff, traj_G_per_length = compute_contribution_coeffs(total_batch_list)
             if getattr(self.config.algorithm.rlvmr, 'use_credit_assignment', False):
                 contribution_coeffs = traj_contribution_coeff
 
@@ -597,6 +597,10 @@ class TrajectoryCollector:
                 "G_std": float(np.std(traj_G)),
                 "G_min": float(np.min(traj_G)),
                 "G_max": float(np.max(traj_G)),
+                "G_per_length_mean": float(np.mean(traj_G_per_length)) if traj_G_per_length is not None else 0.0,
+                "G_per_length_std": float(np.std(traj_G_per_length)) if traj_G_per_length is not None else 0.0,
+                "G_per_length_min": float(np.min(traj_G_per_length)) if traj_G_per_length is not None else 0.0,
+                "G_per_length_max": float(np.max(traj_G_per_length)) if traj_G_per_length is not None else 0.0,
                 "G_normalized_mean": float(np.mean(traj_G_normalized)) if traj_G_normalized is not None else 0.0,
                 "G_normalized_std": float(np.std(traj_G_normalized)) if traj_G_normalized is not None else 0.0,
                 "contribution_coeff_mean": float(np.mean(traj_contribution_coeff)) if traj_contribution_coeff is not None else 0.0,
