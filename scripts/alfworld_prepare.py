@@ -6,126 +6,193 @@ import json
 from agent_system.environments.prompts import *
 import re
 import random
-import openai
+from openai import OpenAI
 
+# Setup logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
 
 NUM_TRAJS = 300
-openai.api_key = "YOUR_OPENAI_API_KEY"  # Replace with your OpenAI API key
+
+# Load API key from api.env file
+logger.info("Loading API key from api.env...")
+try:
+    with open("api.env", "r") as f:
+        api_key = f.read().strip()
+    logger.info(f"API key loaded successfully (length: {len(api_key)})")
+except FileNotFoundError:
+    logger.error("api.env file not found!")
+    raise
+except Exception as e:
+    logger.error(f"Error loading api.env: {e}")
+    raise
+
+client = OpenAI(
+    base_url="https://api.apiyi.com/v1",
+    api_key=api_key,
+)
 MODEL = "gpt-4o"  # Replace with your desired model
 SAVE_PATH = "data/alfworld_cold-start.json"
 
+logger.info("Loading datasets...")
 alfworld_dataset = load_from_disk("data/alfworld_expert_traj")
+logger.info(f"Loaded alfworld_dataset: {len(alfworld_dataset)} samples")
 
+logger.info("Processing trajectories...")
 trajs = []
-for traj in alfworld_dataset:
+for idx, traj in enumerate(alfworld_dataset):
     conversations = traj["conversations"][2:]
     traj_log = []
-    task = conversations[0]['value'].split("Your task is to:")[-1].split("AVAILABLE ACTIONS:")[0].strip()
+    task = (
+        conversations[0]["value"]
+        .split("Your task is to:")[-1]
+        .split("AVAILABLE ACTIONS:")[0]
+        .strip()
+    )
     for i in range(0, len(conversations), 2):
-        obs = conversations[i]['value'].split("AVAILABLE ACTIONS:")[0]
-        llm_action = conversations[i + 1]['value']
+        obs = conversations[i]["value"].split("AVAILABLE ACTIONS:")[0].strip()
+        llm_action = conversations[i + 1]["value"]
         # Extracting the action from the llm_action: Action: xxx
         action = llm_action.split("Action:")[-1].strip()
-        traj_log.append({
-            "observation": obs,
-            "action": action
-        })
+        traj_log.append({"observation": obs, "action": action})
     if len(traj_log) < 30:
-        trajs.append({
-            "task": task,
-            "traj": traj_log
-        })
+        trajs.append({"task": task, "traj": traj_log})
 
+logger.info(f"Filtered trajectories (len < 30): {len(trajs)} / {len(alfworld_dataset)}")
 random.shuffle(trajs)
+logger.info("Trajectories shuffled")
+
 
 def llm(prompt, model, temperature=0.0, max_tokens=1024, retries=3):
     for attempt in range(retries):
         try:
-            response = openai.ChatCompletion.create(
+            logger.debug(f"LLM call attempt {attempt + 1}/{retries}")
+            response = client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=temperature,
-                max_tokens=max_tokens
+                max_tokens=max_tokens,
             )
-            return response['choices'][0]['message']['content']
+            logger.debug(f"LLM call successful")
+            return response.choices[0].message.content
         except Exception as e:
-            time.sleep(2 ** attempt)
+            logger.warning(f"LLM call failed (attempt {attempt + 1}/{retries}): {e}")
+            time.sleep(2**attempt)
+    logger.error(f"LLM call failed after {retries} retries")
     return None
 
-def llm_json(prompt, model, temperature=0.0, max_tokens=1024, retries=5):
+
+def llm_json(prompt, model, temperature=0.0, max_tokens=1024, retries=3):
     for attempt in range(retries):
         try:
-            response = openai.ChatCompletion.create(
+            logger.debug(f"LLM JSON call attempt {attempt + 1}/{retries}")
+            response = client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=temperature,
-                max_tokens=max_tokens
+                max_tokens=max_tokens,
             )
-            content = response['choices'][0]['message']['content'].replace("```json", "").replace("```", "").strip()
-            return json.loads(content)
+            content = (
+                response.choices[0].message.content
+                .replace("```json", "")
+                .replace("```", "")
+                .strip()
+            )
+            result = json.loads(content)
+            logger.debug(f"LLM JSON call successful")
+            return result
+        except json.JSONDecodeError as e:
+            logger.warning(f"JSON decode error (attempt {attempt + 1}/{retries}): {e}")
+            time.sleep(2**attempt)
         except Exception as e:
-            print(f"Error: {e}. Retrying... (Attempt {attempt + 1}/{retries})")
-            time.sleep(2 ** attempt)
-    
+            logger.warning(f"LLM JSON call failed (attempt {attempt + 1}/{retries}): {e}")
+            time.sleep(2**attempt)
+
+    logger.error(f"LLM JSON call failed after {retries} retries")
     return []
 
 
 def merge(res, traj):
-    if (len(res) != len(traj)):
+    if len(res) != len(traj):
         print(f"Length mismatch: {len(res)} vs {len(traj)}")
         return False, None
 
-    if "action" not in res[0] or "reason" not in res[0]:
-        print("Missing 'action' or 'reason' in the response structure.")
+    if "action" not in res[0]:
+        print("Missing 'action' in the response structure.")
         return False, None
-    
+
     output = []
     for a, b in zip(res, traj):
         if a["action"] != b["action"]:
             print(f"Action mismatch: {a['action']} vs {b['action']}")
             return False, None
-        if not a["reason"].startswith("<"):
-            print(f"Invalid reason format: {a['reason']}")
-            return False, None
-        output.append({
-            "obs": b["observation"],
-            "reason": a["reason"],
-            "action": a["action"],
-        })
+        # 第一步需要 planning，后续步骤不需要
+        reason = a.get("reason", "")
+        output.append(
+            {
+                "obs": b["observation"],
+                "reason": reason,
+                "action": a["action"],
+            }
+        )
     return True, output
+
 
 meta_traj = []
 sft_data = []
 
-for traj in trajs[:NUM_TRAJS]:
+logger.info(f"Starting processing {min(NUM_TRAJS, len(trajs))} trajectories...")
+
+for traj_idx, traj in enumerate(trajs[:NUM_TRAJS]):
+    logger.info(f"Processing trajectory {traj_idx + 1}/{min(NUM_TRAJS, len(trajs))}")
+    logger.info(f"Task: {traj['task'][:100]}...")
+
     prompt = ALFWORLD_TAGGING_TEMPLATE.format(traj=json.dumps(traj["traj"], ensure_ascii=False))
     res = llm_json(prompt, MODEL)
     valid, res = merge(res, traj["traj"])
 
     if not valid:
-        print(f"Invalid response for task: {traj['task']}")
-        print(f"Response: {res}")
+        logger.warning(f"Invalid response for task: {traj['task'][:100]}...")
+        logger.warning(f"Response: {res}")
         continue
 
     if valid:
-        meta_traj.append({
-            "task": traj["task"],
-            "traj": res
-        })
-        
+        logger.info(f"Trajectory {traj_idx + 1} valid, processing {len(res)} steps...")
+        meta_traj.append({"task": traj["task"], "traj": res})
+
         step_level_data = []
         latest_planning = "No plan."
         for i, item in enumerate(res):
+            if (i + 1) % 10 == 0 or i == 0:
+                logger.debug(f"Processing step {i + 1}/{len(res)}")
             if i == 0:
+                # 第一步：PLANNER 角色 - 输出 planning + action
                 prompt = ALFWORLD_TEMPLATE_NO_HIS_CS.format(
+                    task_description=traj["task"],
                     current_observation=item["obs"],
                 )
+                # 第一步的 response：planning + action
+                if item["reason"] and "<planning>" in item["reason"]:
+                    current_planning = re.search(
+                        r"<planning>(.*?)</planning>", item["reason"], re.DOTALL
+                    )
+                    if current_planning:
+                        latest_planning = current_planning.group(1).strip()
+                    response = f"{item['reason']}\n<action>{item['action']}</action>\n"
+                else:
+                    # 如果没有 planning，使用默认格式
+                    response = f"<planning>Step 1: Analyze the task. Step 2: Explore the environment. Step 3: Execute the plan.</planning>\n<action>{item['action']}</action>\n"
             else:
-                action_history = "\n".join([f"[Observation {j + 1}: '{res[j]['obs']}', Action {j + 1}: '{res[j]['action']}']" for j in range(i)])
-                history_think_length = min(3, i)
-                action_history += "\n- recent reasoning process: \n"
-                for j in range(i - history_think_length, i):
-                    action_history += f"[Observation {j + 1}: {res[j]['obs']}, output: '{res[j]['reason']} <action>{res[j]['action']}</action>']\n"
+                # 后续步骤：EXECUTOR 角色 - 只输出 action
+                action_history = "\n".join(
+                    [
+                        f"[Observation {j + 1}: '{res[j]['obs']}', Action {j + 1}: '{res[j]['action']}']"
+                        for j in range(i)
+                    ]
+                )
                 prompt = ALFWORLD_TEMPLATE_CS.format(
                     task_description=traj["task"],
                     step_count=i,
@@ -133,30 +200,27 @@ for traj in trajs[:NUM_TRAJS]:
                     action_history=action_history,
                     current_step=i + 1,
                     current_observation=item["obs"],
-                    planning=latest_planning
+                    planning=latest_planning,
                 )
+                # 后续步骤的 response：只包含 action，不包含 reasoning
+                response = f"<action>{item['action']}</action>\n"
 
-            # update current planning
-            if '<planning>' in item["reason"]:
-                current_planning = re.search(r'<planning>(.*?)</planning>', item["reason"], re.DOTALL)
-                if current_planning:
-                    latest_planning = current_planning.group(1).strip()
-                else:
-                    pass
-            response = f"{item['reason']}\n<action>{item['action']}</action>\n"
+            step_level_data.append(
+                {
+                    "step": i + 1,
+                    "obs": item["obs"],
+                    "prompt": prompt,
+                    "response": response,
+                }
+            )
 
-            step_level_data.append({
-                "step": i + 1,
-                "obs": item["obs"],
-                "prompt": prompt,
-                "response": response,
-            })
+        sft_data.append({"task": traj["task"], "done": "True", "data": step_level_data})
+        logger.info(f"Trajectory {traj_idx + 1} completed. Total SFT data: {len(sft_data)}")
 
-        sft_data.append({
-            "task": traj["task"],
-            "done": "True",
-            "data": step_level_data
-        })
+logger.info(f"Processing complete. Valid trajectories: {len(meta_traj)}/{min(NUM_TRAJS, len(trajs))}")
+logger.info(f"Saving data to {SAVE_PATH}...")
 
 with open(SAVE_PATH, "w", encoding="utf-8") as f:
     json.dump(sft_data, f, ensure_ascii=False, indent=4)
+
+logger.info(f"Data saved successfully. Total samples: {len(sft_data)}")
