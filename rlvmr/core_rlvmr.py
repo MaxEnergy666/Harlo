@@ -23,7 +23,6 @@ def compute_rlvmr_outcome_advantage(
         raise ValueError(f"Unknown mode: {mode}")
     if tag_types is None:
         tag_types = np.array(['none'] * len(index))
-    episode_advantages = episode_norm_reward(token_level_rewards, eos_mask, index, epsilon, remove_std)
     step_advantages = step_norm_reward_by_tag(
         step_rewards=rlvmr_rewards,
         eos_mask=eos_mask,
@@ -33,9 +32,9 @@ def compute_rlvmr_outcome_advantage(
         remove_std=remove_std,
         traj_id=traj_id
     )
-    scores = episode_advantages + step_advantage_w * step_advantages
+    scores = step_advantage_w * step_advantages
     return scores, scores, {
-        "episode_advantages": episode_advantages,
+        "episode_advantages": None,
         "step_advantages": step_advantages,
     }
 
@@ -126,17 +125,15 @@ def process_trajectory_rlvmr_rewards(
                 if has_planning and not has_monitor and not has_explore and not has_reflection:
                     step_data["rlvmr_tag_type"] = "<planning>"
                     planning_count += 1
-                    if is_success:
-                        if use_credit_assignment:
-                            # 信用分配：planning获得 contribution_coeff 比例的奖励
-                            planning_reward = credit_assignment_coef * contribution_coeff * outcome_reward
-                        else:
-                            planning_reward = config.algorithm.rlvmr.planning_reward
-                        step_data['rlvmr_step_reward'] = torch.tensor(planning_reward)
-                        planning_reward_values.append(planning_reward)
+                    if use_credit_assignment:
+                        # 信用分配：根据outcome_reward的值设置planning_reward
+                        # outcome_reward为0时，planning_reward = -10；outcome_reward为10时，planning_reward = 10
+                        planning_reward_value = 10.0 if outcome_reward > 0 else -10.0
+                        planning_reward = credit_assignment_coef * contribution_coeff * planning_reward_value
                     else:
-                        step_data['rlvmr_step_reward'] = torch.tensor(0.0)
-                        planning_reward_values.append(0)
+                        planning_reward = config.algorithm.rlvmr.planning_reward
+                    step_data['rlvmr_step_reward'] = torch.tensor(planning_reward)
+                    planning_reward_values.append(planning_reward)
                 else:
                     step_data['rlvmr_step_reward'] = torch.tensor(config.algorithm.rlvmr.format_reward)
             else:

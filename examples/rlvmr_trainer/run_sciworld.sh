@@ -48,7 +48,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=16 \
     actor_rollout_ref.rollout.tensor_model_parallel_size=1 \
     actor_rollout_ref.rollout.name=$ENGINE \
-    actor_rollout_ref.rollout.gpu_memory_utilization=0.5 \
+    actor_rollout_ref.rollout.gpu_memory_utilization=0.6 \
     actor_rollout_ref.rollout.enable_chunked_prefill=False \
     actor_rollout_ref.rollout.enforce_eager=False \
     actor_rollout_ref.rollout.free_cache_engine=False \
@@ -57,7 +57,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=16 \
     actor_rollout_ref.ref.fsdp_config.param_offload=True \
     actor_rollout_ref.actor.use_invalid_action_penalty=True \
-    actor_rollout_ref.actor.invalid_action_penalty_coef=0.1 \
+    actor_rollout_ref.actor.invalid_action_penalty_coef=999 \
     algorithm.use_kl_in_reward=False \
     env.env_name=sciworld/ScienceWorldEnv \
     env.seed=0 \
@@ -68,13 +68,13 @@ python3 -m verl.trainer.main_ppo \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_sciworld' \
-    trainer.experiment_name='ours_qwen2.5-1.5b_L0_0609' \
-    trainer.default_local_dir=/root/autodl-tmp/ours_qwen2.5-1.5b_L0_0609 \
+    trainer.experiment_name='ours_qwen2.5-1.5b_L0_0615' \
+    trainer.default_local_dir=/root/autodl-tmp/ours_qwen2.5-1.5b_L0_0615 \
     trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.resume_mode=auto \
     trainer.save_freq=50 \
-    trainer.test_freq=-1 \
+    trainer.test_freq=1 \
     trainer.total_epochs=100 \
-    trainer.val_before_train=False \
+    trainer.val_before_train=True \
     log.trajectory_dir=/root/EXPERIMENT.TA.Webshop/logs $@
