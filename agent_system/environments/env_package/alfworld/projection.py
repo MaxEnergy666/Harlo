@@ -46,7 +46,20 @@ def alfworld_projection(actions: List[str], action_pools: List[List[str]]):
 
     return actions, valids, [], valids
 
-def alfworld_projection_rlvmr(actions: List[str], action_pools: List[List[str]]):
+
+def alfworld_projection_rlvmr(actions: List[str], action_pools: List[List[str]], step_idx=0, step_indices=None):
+    """
+    Process actions with meta-thinking validation.
+
+    Args:
+        actions: List of action strings to process
+        action_pools: List of available action pools for each action
+        step_idx: Default step index (used if step_indices is None)
+        step_indices: Optional list of step indices for each action
+
+    Returns:
+        Tuple of (actions_out, valids, plannings, action_available)
+    """
     skill_tags = [
         r"<planning>.*?</planning>",
         r"<reflection>.*?</reflection>",
@@ -61,6 +74,9 @@ def alfworld_projection_rlvmr(actions: List[str], action_pools: List[List[str]])
     for i, output in enumerate(actions):
         valid = 1
         act_str = ""
+
+        # Get step_idx for this specific action
+        current_step_idx = step_indices[i] if step_indices is not None else step_idx
 
         planning_content = None
         planning_match = re.search(r"<planning>([\s\S]*?)</planning>", output, re.IGNORECASE)
@@ -83,29 +99,21 @@ def alfworld_projection_rlvmr(actions: List[str], action_pools: List[List[str]])
             if act_candidate in action_pools[i]:
                 action_available[i] = True
 
-        # Check ONLY ONE skill tag, appears before <action> and is non-empty
-        found_skill = False
-        min_action_pos = output.lower().find("<action>")
-        skill_positions = []
-        skill_count = 0
-        for tag in skill_tags:
-            tag_matchs = list(re.finditer(tag, output, re.IGNORECASE | re.DOTALL))
-            skill_count += len(tag_matchs)
-            for tag_match in tag_matchs:
-                if tag_match:
-                    # Remove the xml tags and check if not empty
-                    inner = re.sub(r"<.*?>", "", tag_match.group(0)).strip()
-                    if inner:
-                        found_skill = True
-                        skill_positions.append(output.find(tag_match.group(0)))
-                        # skill tag must appear before <action>
-                        if output.find(tag_match.group(0)) > min_action_pos:
-                            valid = 0
+        # Check reasoning tags based on step index
+        has_planning = "<planning>" in output.lower() and "</planning>" in output.lower()
+        has_explore = "<explore>" in output.lower() and "</explore>" in output.lower()
+        has_reflection = "<reflection>" in output.lower() and "</reflection>" in output.lower()
+        has_monitor = "<monitor>" in output.lower() and "</monitor>" in output.lower()
 
-        if skill_count != 1:  
-            valid = 0
-        if not found_skill:
-            valid = 0
+        if current_step_idx == 0:
+            # First step: must have planning, no other reasoning tags
+            if not has_planning or has_explore or has_reflection or has_monitor:
+                valid = 0
+        else:
+            # Subsequent steps: no planning/explore/reflection allowed, monitor is optional
+            if has_planning or has_explore or has_reflection:
+                valid = 0
+            # Note: monitor is allowed in subsequent steps, so we don't check for it
 
         actions_out.append(act_str)
         valids.append(valid)

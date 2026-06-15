@@ -50,7 +50,9 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
 
     def step(self, text_actions: List[str]):
         full_output = copy.deepcopy(text_actions)
-        actions, valids, plannings, action_available = self.projection_f(text_actions, self.envs.get_admissible_commands)
+        # Calculate step indices for each action based on buffer lengths
+        step_indices = [len(buffer) for buffer in self.buffers]
+        actions, valids, plannings, action_available = self.projection_f(text_actions, self.envs.get_admissible_commands, step_indices=step_indices)
         text_obs, image_obs, rewards, dones, infos = self.envs.step(actions)
         self.save_to_history_buffer(self.pre_text_obs, actions, full_output, plannings)
         self.pre_text_obs = text_obs
@@ -100,11 +102,13 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
             if init or history_length <= 0:
                 if self.meta_think:
                     obs = _ALFWORLD_TEMPLATE_NO_HIS.format(
+                        task_description=self.tasks[i],
                         current_observation=text_obs[i],
                         admissible_actions=reformatted_admissible_actions
                     )
                 else:
                     obs = _ALFWORLD_TEMPLATE_NO_HIS.format(
+                        task_description=self.tasks[i],
                         current_observation=text_obs[i],
                         admissible_actions=reformatted_admissible_actions
                     )
