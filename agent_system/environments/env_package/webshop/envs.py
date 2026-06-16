@@ -54,8 +54,7 @@ def _worker(remote, seed, env_kwargs):
                 remote.send((obs, reward, done, info))
 
             elif cmd == 'reset':
-                seed_for_reset = data
-                obs, info = env.reset(seed=seed_for_reset)
+                obs, info = env.reset()
                 info = dict(info or {})
                 info['available_actions'] = env.get_available_actions()
                 info['won'] = False
@@ -132,6 +131,8 @@ class WebshopMultiProcessEnv(gym.Env):
             self._parent_remotes.append(parent_remote)
             self._workers.append(worker)
 
+        self.prev_available_actions = [[] for _ in range(self.num_processes)]
+
     # ------------------------------------------------------------------
     # Base API ----------------------------------------------------------
     # ------------------------------------------------------------------
@@ -146,12 +147,13 @@ class WebshopMultiProcessEnv(gym.Env):
             remote.send(('step', action))
 
         obs_list, reward_list, done_list, info_list = [], [], [], []
-        for remote in self._parent_remotes:
+        for i, remote in enumerate(self._parent_remotes):
             obs, reward, done, info = remote.recv()
             obs_list.append(obs)
             reward_list.append(reward)
             done_list.append(done)
             info_list.append(info)
+            self.prev_available_actions[i] = info['available_actions']
 
         return obs_list, reward_list, done_list, info_list
 
@@ -167,16 +169,21 @@ class WebshopMultiProcessEnv(gym.Env):
             remote.send(('reset', seed))
 
         obs_list, info_list = [], []
-        for remote in self._parent_remotes:
+        for i, remote in enumerate(self._parent_remotes):
             obs, info = remote.recv()
             obs_list.append(obs)
             info_list.append(info)
+            self.prev_available_actions[i] = info['available_actions']
 
         return obs_list, info_list
 
     # ------------------------------------------------------------------
     # Convenience helpers ----------------------------------------------
     # ------------------------------------------------------------------
+
+    @property
+    def get_available_actions(self):
+        return self.prev_available_actions
 
     def render(self, mode: str = 'text', env_idx: int = None):
         if env_idx is not None:

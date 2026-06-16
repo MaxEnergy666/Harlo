@@ -369,8 +369,11 @@ class SciWorldEnvironmentManager(EnvironmentManagerBase):
         self.meta_think = type
 
 class WebshopEnvironmentManager(EnvironmentManagerBase):
-    def __init__(self, envs, projection_f, env_name):
+    def __init__(self, envs, projection_f, env_name, config=None):
         self.buffers = None
+        self.config = config
+        self.plannings = []
+        self.meta_think = self.config is not None and self.config.env.webshop.meta_think if hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'meta_think') else False
         super().__init__(envs, projection_f, env_name)
     
     def reset(self) -> Dict[str, Any]:
@@ -387,15 +390,37 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
         if self.buffers is not None:
             self.buffers.clear()
         self.buffers = [[] for _ in range(len(infos))]
+        self.plannings = ["No plan."] * len(infos)
+        self.meta_think = self.config is not None and self.config.env.webshop.meta_think if hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'meta_think') else False
         return observations, infos
 
     def step(self, text_actions: List[str]):
-        actions, valids = self.projection_f(text_actions)
+        full_output = copy.deepcopy(text_actions)
+        meta_think = self.config is not None and self.config.env.webshop.meta_think if hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'meta_think') else False
+        # Calculate step_idx for each environment based on buffer length
+        step_indices = [len(self.buffers[i]) if self.buffers else 0 for i in range(len(text_actions))]
+        actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_available_actions, step_indices=step_indices)
+
+        plannings = []
+        if meta_think:
+            for action in text_actions:
+                planning = None
+                if "<planning>" in action and "</planning>" in action:
+                    start_tag = "<planning>"
+                    end_tag = "</planning>"
+                    start_idx = action.find(start_tag)
+                    end_idx = action.find(end_tag)
+                    if start_idx != -1 and end_idx != -1:
+                        planning = action[start_idx + len(start_tag):end_idx].strip()
+                plannings.append(planning)
+        else:
+            plannings = [None] * len(text_actions)
+
         next_obs, rewards, dones, infos = self.envs.step(actions)
 
         next_obs = self.format_obs(next_obs)
 
-        self.save_to_history_buffer(self.pre_text_obs, actions)
+        self.save_to_history_buffer(self.pre_text_obs, actions, full_output, plannings)
         self.pre_text_obs = next_obs
 
         next_observations = {
@@ -406,6 +431,8 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
         # add action_valid to infos
         for i, info in enumerate(infos):
             info['is_action_valid'] = to_numpy(valids[i])
+            info['full_output'] = full_output[i]
+            info['action_available'] = to_numpy(action_available[i])
 
         rewards = to_numpy(rewards)
         dones = to_numpy(dones)
@@ -450,22 +477,37 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
 
         return actions
 
-    def save_to_history_buffer(self, text_obs, actions):
+    def save_to_history_buffer(self, text_obs, actions, text_actions=None, plannings=None):
         for i in range(len(actions)):
-            self.buffers[i].append({'text_obs': text_obs[i], 'action': actions[i], "full_output": ""})
+            if text_actions:
+                self.buffers[i].append({'text_obs': text_obs[i], 'action': actions[i], 'full_output': text_actions[i]})
+            else:
+                self.buffers[i].append({'text_obs': text_obs[i], 'action': actions[i]})
+
+        if plannings:
+            for i in range(len(plannings)):
+                if plannings[i] is not None:
+                    self.plannings[i] = plannings[i]
             
     def build_text_obs(self, text_obs: List[str], infos: List[List[str]], init: bool = False, history_length: int = 2) -> List[str]:
         """
         This function builds the text observation for the agent.
         """
         postprocess_text_obs = []
+        if self.meta_think:
+            _WEBSHOP_TEMPLATE_NO_HIS = WEBSHOP_TEMPLATE_NO_HIS
+            _WEBSHOP_TEMPLATE = WEBSHOP_TEMPLATE
+        else:
+            _WEBSHOP_TEMPLATE_NO_HIS = WEBSHOP_TEMPLATE_NO_HIS
+            _WEBSHOP_TEMPLATE = WEBSHOP_TEMPLATE
+
         for i in range(len(text_obs)):
             
             available_actions = self.format_avail_actions(infos[i]['available_actions'])
             reformatted_available_actions = "\n".join(f"'{s}'," for s in available_actions)
 
             if init or history_length <= 0:
-                obs = WEBSHOP_TEMPLATE_NO_HIS.format(
+                obs = _WEBSHOP_TEMPLATE_NO_HIS.format(
                     task_description=self.tasks[i],
                     current_observation=text_obs[i],
                     available_actions=reformatted_available_actions
@@ -481,19 +523,38 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
                     action = record["action"]
                     env_obs = record["text_obs"]
                     action_history += f"\n[Observation {step_number}: '{env_obs}', Action {step_number}: '{action}']"
-                
-                obs = WEBSHOP_TEMPLATE.format(
-                    task_description=self.tasks[i],
-                    step_count=len(self.buffers[i]),
-                    history_length=valid_history_length,
-                    action_history=action_history.strip(),
-                    current_step=len(self.buffers[i]) + 1,
-                    current_observation=text_obs[i],
-                    available_actions=reformatted_available_actions
-                )
+
+                if self.config is not None and hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'meta_think') and self.config.env.webshop.meta_think:
+                    history_think_length = min(3, len(self.buffers[i]))
+                    start_index = len(self.buffers[i]) - history_think_length
+                    action_history += "\n- recent reasoning process: \n" 
+                    for j, record in enumerate(self.buffers[i][-history_think_length:]):
+                        step_number = start_index + j + 1
+                        action_history += f"[Observation {step_number}, output {step_number}: '{record['full_output']}']\n"
+
+                    obs = _WEBSHOP_TEMPLATE.format(
+                        task_description=self.tasks[i],
+                        step_count=len(self.buffers[i]),
+                        history_length=valid_history_length,
+                        action_history=action_history.strip(),
+                        current_step=len(self.buffers[i]) + 1,
+                        current_observation=text_obs[i],
+                        available_actions=reformatted_available_actions,
+                        planning=self.plannings[i]
+                    )
+                else:
+                    obs = _WEBSHOP_TEMPLATE.format(
+                        task_description=self.tasks[i],
+                        step_count=len(self.buffers[i]),
+                        history_length=valid_history_length,
+                        action_history=action_history.strip(),
+                        current_step=len(self.buffers[i]) + 1,
+                        current_observation=text_obs[i],
+                        available_actions=reformatted_available_actions
+                    )
                 if len(obs) > 13000:
                     print(f"Warning len(obs)={len(obs)} is too long")
-                    obs = WEBSHOP_TEMPLATE_NO_HIS.format(
+                    obs = _WEBSHOP_TEMPLATE_NO_HIS.format(
                         task_description=self.tasks[i],
                         current_observation=text_obs[i],
                         available_actions=reformatted_available_actions
@@ -609,8 +670,8 @@ def make_envs(config):
         _val_envs = build_webshop_envs(seed=config.env.seed + 1000, env_num=config.data.val_batch_size, group_n=1, is_train=False)
 
         projection_f = partial(webshop_projection)
-        envs = WebshopEnvironmentManager(_envs, projection_f, config.env.env_name)
-        val_envs = WebshopEnvironmentManager(_val_envs, projection_f, config.env.env_name)
+        envs = WebshopEnvironmentManager(_envs, projection_f, config.env.env_name, config)
+        val_envs = WebshopEnvironmentManager(_val_envs, projection_f, config.env.env_name, config)
         import time
         time.sleep((config.data.train_batch_size * group_n + config.data.val_batch_size) * 0.1) # wait for the envs to be ready
         return envs, val_envs

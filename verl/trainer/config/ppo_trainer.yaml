@@ -235,6 +235,8 @@ env:
   sciworld:
     generalization_level: 0
     meta_think: False
+  webshop:
+    meta_think: False
 
 log:
   trajectory_dir: null
