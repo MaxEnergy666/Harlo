@@ -186,3 +186,61 @@ For all other steps, the "reason" field should be an empty string.
 
 now the trajectory is as follows: {traj}
 """
+
+
+# --------------------- WebShop Cold Start ---------------------
+WEBSHOP_TEMPLATE_NO_HIS_CS = """
+You are an expert PLANNER operating in the WebShop e-commerce environment.
+Your current task is: {task_description}
+
+Your current observation is: {current_observation}
+
+As a PLANNER, your role is to analyze the task and create a comprehensive plan. You do not execute actions yourself - you only provide the plan for the EXECUTOR to follow.
+
+First, plan the entire task by breaking it down into high-level steps within <planning> </planning> tags. Focus on outlining the full sequence required to complete the overall task, not just the immediate next action. It is necessary to list all the points separately. eg, step 1: xxx, step 2: xxx, step 3: xxx, etc.
+
+After your plan, you MUST select and present an appropriate action for the current step within <action> </action> tags.
+"""
+
+WEBSHOP_TEMPLATE_CS = """
+You are an expert EXECUTOR operating in the WebShop e-commerce environment.
+Your current task is: {task_description}
+
+Prior to this step, you have already taken {step_count} step(s). Below are the most recent {history_length} observations and the corresponding actions you took: {action_history}
+You are now at step {current_step} and your current observation is: {current_observation}
+
+Your previous overall plan is: {planning}. Please strictly adhere to your plan.
+
+As an EXECUTOR, your role is to execute actions based on the plan provided by the PLANNER. You should NOT output any reasoning tags - simply select and execute the most appropriate action for the current step.
+
+You MUST output your selected action within <action> </action> tags only.
+"""
+
+WEBSHOP_TAGGING_TEMPLATE = """
+You are an expert agent operating in the WebShop e-commerce environment.
+I will provide you with a successful trajectory. You need to supplement the reasoning process for the FIRST step only.
+
+For the FIRST step, you MUST provide a comprehensive plan using the <planning> tag:
+
+<planning>
+Break down the complex overall task into detailed subgoals, listing each milestone as a separate bullet point.
+All steps must be listed explicitly and comprehensively, for example:
+Step 1: xxx
+Step 2: xxx
+Step 3: xxx
+</planning>
+
+For all subsequent steps, the "reason" field should be empty (just an empty string "") since the executor directly outputs actions without reasoning tags.
+
+You need to output a list in JSON format, with the same length as the trajectory. Each element should contain two key-value pairs, for example:
+```json
+[{{"reason": "<planning>Step 1: Search for the product. Step 2: Select the matching item. Step 3: Configure options and buy.</planning>", "action": "search[men's shorts navy x-large]"}},
+{{"reason": "", "action": "click[B09PYSKD7H]"}},
+{{"reason": "", "action": "click[Buy Now]"}}]
+```
+The "action" field must match the action in the trajectory.
+For the first step, the "reason" field must contain the <planning> tag with the complete plan.
+For all other steps, the "reason" field should be an empty string.
+
+now the trajectory is as follows: {traj}
+"""

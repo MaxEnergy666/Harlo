@@ -29,7 +29,7 @@ python3 -m verl.trainer.main_ppo \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.return_raw_chat=True \
-    actor_rollout_ref.model.path=/root/autodl-fs/Qwen2.5-1.5B \
+    actor_rollout_ref.model.path=/root/autodl-fs/plan-exec-webshop-qwen1.5b-cold_start \
     actor_rollout_ref.actor.optim.lr=1e-6 \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=256 \
@@ -63,7 +63,7 @@ python3 -m verl.trainer.main_ppo \
     trainer.project_name='verl_agent_webshop' \
     trainer.experiment_name='base_qwen2.5-1.5b_L0_0616' \
     trainer.default_local_dir=/root/autodl-tmp/base_qwen2.5-1.5b_L0_0616 \
-    trainer.n_gpus_per_node=1 \
+    trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.resume_mode=auto \
     trainer.save_freq=50 \
