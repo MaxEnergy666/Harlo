@@ -61,10 +61,7 @@ def alfworld_projection_rlvmr(actions: List[str], action_pools: List[List[str]],
         Tuple of (actions_out, valids, plannings, action_available)
     """
     skill_tags = [
-        r"<planning>.*?</planning>",
-        r"<reflection>.*?</reflection>",
-        r"<explore>.*?</explore>",
-        r"<monitor>.*?</monitor>"
+        r"<planning>.*?</planning>"
     ]
 
     actions_out = []
@@ -101,19 +98,24 @@ def alfworld_projection_rlvmr(actions: List[str], action_pools: List[List[str]],
 
         # Check reasoning tags based on step index
         has_planning = "<planning>" in output.lower() and "</planning>" in output.lower()
-        has_explore = "<explore>" in output.lower() and "</explore>" in output.lower()
-        has_reflection = "<reflection>" in output.lower() and "</reflection>" in output.lower()
-        has_monitor = "<monitor>" in output.lower() and "</monitor>" in output.lower()
+        has_action = "<action>" in output.lower() and "</action>" in output.lower()
+
+        # Check if there is any content after </action>
+        end_tag_pos = output.lower().find("</action>")
+        has_content_after_action = False
+        if end_tag_pos != -1:
+            content_after = output[end_tag_pos + len("</action>"):].strip()
+            if content_after:
+                has_content_after_action = True
 
         if current_step_idx == 0:
-            # First step: must have planning, no other reasoning tags
-            if not has_planning or has_explore or has_reflection or has_monitor:
+            # First step: must have planning and action, no content after </action>
+            if not has_planning or not has_action or has_content_after_action:
                 valid = 0
         else:
-            # Subsequent steps: no planning/explore/reflection allowed, monitor is optional
-            if has_planning or has_explore or has_reflection:
+            # Subsequent steps: only action tag allowed, no content after </action>
+            if has_planning or has_content_after_action:
                 valid = 0
-            # Note: monitor is allowed in subsequent steps, so we don't check for it
 
         actions_out.append(act_str)
         valids.append(valid)

@@ -86,10 +86,9 @@ def process_trajectory_rlvmr_rewards(
         episode_rewards: 每个轨迹的episode奖励
         contribution_coeffs: 每个轨迹的贡献系数，用于信用分配
             当启用信用分配时，planning_reward = coef * contribution_coeff * outcome_reward
-            monitor_reward = coef * (1 - contribution_coeff) * outcome_reward
     """
     planning_reward_values = []
-    monitor_reward_values = []
+    action_reward_values = []
 
     # 检查是否启用信用分配
     use_credit_assignment = getattr(config.algorithm.rlvmr, 'use_credit_assignment', False)
@@ -105,7 +104,7 @@ def process_trajectory_rlvmr_rewards(
             contribution_coeff = contribution_coeffs[traj_idx]
 
         planning_count = 0
-        monitor_count = 0
+        action_count = 0
         total_step = 0
         for step_idx, step_data in enumerate(trajectory):
             if not step_data['active_masks']:
@@ -114,28 +113,33 @@ def process_trajectory_rlvmr_rewards(
             is_valid = step_data["is_action_valid"]
             step_data['rlvmr_tag_type'] = "none"
             step_data['rlvmr_step_reward'] = torch.tensor(0.0)
-            
+
             has_planning = '<planning>' in full_output and '</planning>' in full_output
-            has_monitor = '<monitor>' in full_output and '</monitor>' in full_output
-            has_explore = '<explore>' in full_output and '</explore>' in full_output
-            has_reflection = '<reflection>' in full_output and '</reflection>' in full_output
             has_action = '<action>' in full_output and '</action>' in full_output
-            
+
+            # 检查</action>之后是否有其他内容
+            end_tag_pos = full_output.find('</action>')
+            has_content_after_action = False
+            if end_tag_pos != -1:
+                content_after = full_output[end_tag_pos + len('</action>'):].strip()
+                if content_after:
+                    has_content_after_action = True
+
             # 检查格式是否正确（无论action是否valid）
             is_format_valid = False
             if step_idx == 0:
-                # 第一步：必须有 planning 和 action，且不能有其他 reasoning 标签
-                if has_planning and has_action and not has_monitor and not has_explore and not has_reflection:
+                # 第一步：必须有 planning 和 action，</action>后不能有其他内容
+                if has_planning and has_action and not has_content_after_action:
                     is_format_valid = True
             else:
-                # 后续步骤：必须有 action，不能有 planning/explore/reflection
-                if has_action and not has_planning and not has_explore and not has_reflection:
+                # 后续步骤：必须有 action，不能有 planning，</action>后不能有其他内容
+                if has_action and not has_planning and not has_content_after_action:
                     is_format_valid = True
-            
+
             # 如果格式不正确，设置 format_reward（负值惩罚）
             if not is_format_valid:
                 step_data['rlvmr_step_reward'] = torch.tensor(config.algorithm.rlvmr.format_reward)
-            
+
             # 如果action无效，跳过后续奖励设置（格式惩罚已在上面设置）
             if not is_valid:
                 continue
@@ -154,24 +158,19 @@ def process_trajectory_rlvmr_rewards(
                 step_data['rlvmr_step_reward'] = torch.tensor(planning_reward)
                 planning_reward_values.append(planning_reward)
             else:
-                # 后续步骤：不强制要求 monitor 标签，只要没有 planning/explore/reflection 即可
-                # 这些步骤被视为 executor 步骤（直接输出 action）
-                if has_monitor:
-                    step_data["rlvmr_tag_type"] = "<monitor>"
-                else:
-                    step_data["rlvmr_tag_type"] = "executor"  # 直接输出 action，无 reasoning 标签
-                monitor_count += 1
+                step_data["rlvmr_tag_type"] = "executor"
+                action_count += 1
                 if is_success:
                     if use_credit_assignment:
-                        # executor/monitor 步骤获得完整结果奖励
-                        monitor_reward = credit_assignment_coef * outcome_reward
+                        # action 步骤获得完整结果奖励
+                        action_reward = credit_assignment_coef * outcome_reward
                     else:
-                        monitor_reward = config.algorithm.rlvmr.monitor_reward if hasattr(config.algorithm.rlvmr, 'monitor_reward') else config.algorithm.rlvmr.planning_reward
-                    step_data['rlvmr_step_reward'] = torch.tensor(monitor_reward)
-                    monitor_reward_values.append(monitor_reward)
+                        action_reward = config.algorithm.rlvmr.planning_reward
+                    step_data['rlvmr_step_reward'] = torch.tensor(action_reward)
+                    action_reward_values.append(action_reward)
                 else:
                     step_data['rlvmr_step_reward'] = torch.tensor(0.0)
-                    monitor_reward_values.append(0)
+                    action_reward_values.append(0)
             total_step += 1
     return trajectory_list
 

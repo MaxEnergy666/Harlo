@@ -29,16 +29,23 @@ def sciworld_projection(actions: List[str], available_actions=None, meta_think=F
             processed_actions.append(original_str[-20:])
         if meta_think:
             has_planning = "<planning>" in original_str and "</planning>" in original_str
-            has_explore = "<explore>" in original_str and "</explore>" in original_str
-            has_reflection = "<reflection>" in original_str and "</reflection>" in original_str
-            has_monitor = "<monitor>" in original_str and "</monitor>" in original_str
+            has_action = "<action>" in original_str and "</action>" in original_str
+
+            # Check if there is any content after </action>
+            end_tag_pos = original_str.find("</action>")
+            has_content_after_action = False
+            if end_tag_pos != -1:
+                content_after = original_str[end_tag_pos + len("</action>"):].strip()
+                if content_after:
+                    has_content_after_action = True
+
             if current_step_idx == 0:
-                # First step: must have planning, no other reasoning tags
-                if not has_planning or has_explore or has_reflection or has_monitor:
+                # First step: must have planning and action only, no content after </action>
+                if not has_planning or not has_action or has_content_after_action:
                     valids[i] = 0
             else:
-                # Subsequent steps: no planning/explore/reflection allowed, monitor is optional
-                if has_planning or has_explore or has_reflection:
+                # Subsequent steps: only action tag allowed, no content after </action>
+                if has_planning or has_content_after_action:
                     valids[i] = 0
         else:
             think_start_idx = original_str.find("<think>")
