@@ -16,15 +16,16 @@ python3 -m examples.data_preprocess.prepare \
 python3 -m verl.trainer.main_ppo \
     algorithm.adv_estimator=rlvmr \
     algorithm.rlvmr.enable=True \
-    algorithm.rlvmr.use_credit_assignment=False \
+    algorithm.rlvmr.use_credit_assignment=True \
     algorithm.rlvmr.credit_assignment_coef=1.0 \
+    algorithm.rlvmr.format_reward=-10 \
     algorithm.use_kl_in_reward=False \
     algorithm.rlvmr.step_advantage_w=1.0 \
     data.train_files=$HOME/data/verl-agent/text/train.parquet \
     data.val_files=$HOME/data/verl-agent/text/test.parquet \
     data.train_batch_size=$train_data_size \
     data.val_batch_size=$val_data_size \
-    data.max_prompt_length=4096 \
+    data.max_prompt_length=6000 \
     data.max_response_length=256 \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
@@ -51,8 +52,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.val_kwargs.do_sample=True \
     actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=16 \
     actor_rollout_ref.ref.fsdp_config.param_offload=True \
-    actor_rollout_ref.actor.use_invalid_action_penalty=True \
-    actor_rollout_ref.actor.invalid_action_penalty_coef=999 \
+    actor_rollout_ref.actor.use_invalid_action_penalty=False \
     env.env_name=webshop \
     env.seed=0 \
     env.max_steps=10 \
@@ -61,13 +61,13 @@ python3 -m verl.trainer.main_ppo \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_webshop' \
-    trainer.experiment_name='base_qwen2.5-1.5b_L0_0616' \
-    trainer.default_local_dir=/root/autodl-tmp/base_qwen2.5-1.5b_L0_0616 \
+    trainer.experiment_name='ours_qwen2.5-1.5b_L0_0619' \
+    trainer.default_local_dir=/root/autodl-tmp/ours_qwen2.5-1.5b_L0_0619 \
     trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.resume_mode=auto \
-    trainer.save_freq=50 \
+    trainer.save_freq=20 \
     trainer.test_freq=-1 \
-    trainer.total_epochs=100 \
+    trainer.total_epochs=60 \
     trainer.val_before_train=False \
     log.trajectory_dir=/root/EXPERIMENT.TA.Webshop/logs $@

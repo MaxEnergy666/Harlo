@@ -75,6 +75,6 @@ python3 -m verl.trainer.main_ppo \
     trainer.resume_mode=auto \
     trainer.save_freq=20 \
     trainer.test_freq=-1 \
-    trainer.total_epochs=100 \
+    trainer.total_epochs=60 \
     trainer.val_before_train=False \
     log.trajectory_dir=/root/EXPERIMENT.TA.Webshop/logs $@

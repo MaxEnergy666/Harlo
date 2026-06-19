@@ -3,7 +3,7 @@ ENGINE=${1:-vllm}
 export VLLM_ATTENTION_BACKEND=XFORMERS
 
 train_data_size=16
-val_data_size=128
+val_data_size=2
 group_size=8
 
 source /etc/network_turbo
@@ -19,13 +19,14 @@ python3 -m verl.trainer.main_ppo \
     algorithm.rlvmr.use_credit_assignment=True \
     algorithm.rlvmr.credit_assignment_coef=1.0 \
     algorithm.use_kl_in_reward=False \
+    algorithm.rlvmr.format_reward=-10 \
     algorithm.rlvmr.step_advantage_w=1.0 \
     data.train_files=$HOME/data/verl-agent/text/train.parquet \
     data.val_files=$HOME/data/verl-agent/text/test.parquet \
     data.train_batch_size=$train_data_size \
     data.val_batch_size=$val_data_size \
     data.max_prompt_length=6000 \
-    data.max_response_length=512 \
+    data.max_response_length=256 \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.return_raw_chat=True \
@@ -51,8 +52,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.val_kwargs.do_sample=True \
     actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=16 \
     actor_rollout_ref.ref.fsdp_config.param_offload=True \
-    actor_rollout_ref.actor.use_invalid_action_penalty=True \
-    actor_rollout_ref.actor.invalid_action_penalty_coef=999 \
+    actor_rollout_ref.actor.use_invalid_action_penalty=False \
     env.env_name=alfworld/AlfredTWEnv \
     env.seed=0 \
     env.max_steps=30 \
@@ -62,13 +62,13 @@ python3 -m verl.trainer.main_ppo \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_alfworld' \
-    trainer.experiment_name='base_qwen2.5-1.5b_L0_0615' \
-    trainer.default_local_dir=/root/autodl-tmp/base_qwen2.5-1.5b_L0_0615 \
+    trainer.experiment_name='ours_qwen2.5-1.5b_L0_0619' \
+    trainer.default_local_dir=/root/autodl-tmp/ours_qwen2.5-1.5b_L0_0619 \
     trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.resume_mode=auto \
-    trainer.save_freq=50 \
-    trainer.test_freq=10 \
-    trainer.total_epochs=100 \
-    trainer.val_before_train=True \
+    trainer.save_freq=20 \
+    trainer.test_freq=-1 \
+    trainer.total_epochs=60 \
+    trainer.val_before_train=False \
     log.trajectory_dir=/root/EXPERIMENT.TA.Webshop/logs $@
