@@ -15,19 +15,29 @@ def webshop_projection(actions: List[str], available_actions=None, meta_think=Fa
         end_tag = "</action>"
         start_idx = original_str.find(start_tag)
         end_idx = original_str.find(end_tag)
-        try:
-            if start_idx == -1 or end_idx == -1:
-                processed_actions.append(original_str[-20:])
-                continue
-            extracted_action = original_str[start_idx + len(start_tag):end_idx].strip()
+        
+        # Extract action if present
+        extracted_action = None
+        if start_idx != -1 and end_idx != -1:
+            try:
+                extracted_action = original_str[start_idx + len(start_tag):end_idx].strip()
+                if available_actions is not None:
+                    env_available_actions = available_actions[i]
+                    if extracted_action in env_available_actions:
+                        action_available[i] = True
+            except:
+                pass
+        
+        # Always append to processed_actions (use extracted action or last 20 chars)
+        if extracted_action:
             processed_actions.append(extracted_action)
-            valids[i] = 1
-            if available_actions is not None:
-                env_available_actions = available_actions[i]
-                if extracted_action in env_available_actions:
-                    action_available[i] = True
-        except:
+        else:
             processed_actions.append(original_str[-20:])
+        
+        # Set initial valid flag
+        valids[i] = 1
+        
+        # Validate based on meta_think mode
         if meta_think:
             has_planning = "<planning>" in original_str and "</planning>" in original_str
             has_action = "<action>" in original_str and "</action>" in original_str
@@ -40,9 +50,17 @@ def webshop_projection(actions: List[str], available_actions=None, meta_think=Fa
                 if content_after:
                     has_content_after_action = True
 
+            # Check if there is any content after </planning>
+            planning_end_pos = original_str.find("</planning>")
+            has_content_after_planning = False
+            if planning_end_pos != -1:
+                content_after = original_str[planning_end_pos + len("</planning>"):].strip()
+                if content_after:
+                    has_content_after_planning = True
+
             if current_step_idx == 0:
-                # First step: must have planning and action, no content after </action>
-                if not has_planning or not has_action or has_content_after_action:
+                # First step: must have planning only, no action tag, no content after </planning>
+                if not has_planning or has_action or has_content_after_planning:
                     valids[i] = 0
             else:
                 # Subsequent steps: only action tag allowed, no content after </action>

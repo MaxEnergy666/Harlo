@@ -86,15 +86,21 @@ def alfworld_projection_rlvmr(actions: List[str], action_pools: List[List[str]],
         if re.search(r'[\u4e00-\u9fff]', output):
             valid = 0
 
-        # Check ONLY ONE <action>...</action>
+        # Check action tags based on step index
         matches = re.findall(r"<action>([\s\S]*?)</action>", output, re.IGNORECASE)
-        if len(matches) != 1:
-            valid = 0
+        if current_step_idx == 0:
+            # First step: should not have action tag
+            if len(matches) != 0:
+                valid = 0
         else:
-            act_candidate = matches[0].strip()
-            act_str = act_candidate
-            if act_candidate in action_pools[i]:
-                action_available[i] = True
+            # Subsequent steps: must have exactly one action tag
+            if len(matches) != 1:
+                valid = 0
+            else:
+                act_candidate = matches[0].strip()
+                act_str = act_candidate
+                if act_candidate in action_pools[i]:
+                    action_available[i] = True
 
         # Check reasoning tags based on step index
         has_planning = "<planning>" in output.lower() and "</planning>" in output.lower()
@@ -108,9 +114,17 @@ def alfworld_projection_rlvmr(actions: List[str], action_pools: List[List[str]],
             if content_after:
                 has_content_after_action = True
 
+        # Check if there is any content after </planning>
+        planning_end_pos = output.lower().find("</planning>")
+        has_content_after_planning = False
+        if planning_end_pos != -1:
+            content_after = output[planning_end_pos + len("</planning>"):].strip()
+            if content_after:
+                has_content_after_planning = True
+
         if current_step_idx == 0:
-            # First step: must have planning and action, no content after </action>
-            if not has_planning or not has_action or has_content_after_action:
+            # First step: must have planning only, no action tag, no content after </planning>
+            if not has_planning or has_action or has_content_after_planning:
                 valid = 0
         else:
             # Subsequent steps: only action tag allowed, no content after </action>
