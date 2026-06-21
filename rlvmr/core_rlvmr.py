@@ -117,19 +117,27 @@ def process_trajectory_rlvmr_rewards(
             has_planning = '<planning>' in full_output and '</planning>' in full_output
             has_action = '<action>' in full_output and '</action>' in full_output
 
+            # 检查</planning>之后是否有其他内容
+            planning_end_pos = full_output.find('</planning>')
+            has_content_after_planning = False
+            if planning_end_pos != -1:
+                content_after = full_output[planning_end_pos + len('</planning>'):].strip()
+                if content_after:
+                    has_content_after_planning = True
+
             # 检查</action>之后是否有其他内容
-            end_tag_pos = full_output.find('</action>')
+            action_end_pos = full_output.find('</action>')
             has_content_after_action = False
-            if end_tag_pos != -1:
-                content_after = full_output[end_tag_pos + len('</action>'):].strip()
+            if action_end_pos != -1:
+                content_after = full_output[action_end_pos + len('</action>'):].strip()
                 if content_after:
                     has_content_after_action = True
 
             # 检查格式是否正确（无论action是否valid）
             is_format_valid = False
             if step_idx == 0:
-                # 第一步：必须有 planning 和 action，</action>后不能有其他内容
-                if has_planning and has_action and not has_content_after_action:
+                # 第一步：必须有 planning，不能有 action，</planning>后不能有其他内容
+                if has_planning and not has_action and not has_content_after_planning:
                     is_format_valid = True
             else:
                 # 后续步骤：必须有 action，不能有 planning，</action>后不能有其他内容
