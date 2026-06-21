@@ -40,7 +40,7 @@ Current available actions:
 
 First, plan the entire task by breaking it down into high-level steps within <planning> </planning> tags. Focus on outlining the full sequence required to complete the overall task, not just the immediate next action. It is necessary to list all the points separately. eg, step 1: xxx, step 2: xxx, step 3: xxx, etc.
 
-After your plan, you MUST select and present an appropriate action for the current step within <action> </action> tags.
+You MUST output your plan within <planning> </planning> tags only. Do not output any action tags.
 """
 
 SCIWORLD_TEMPLATE_MC = """

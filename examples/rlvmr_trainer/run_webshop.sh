@@ -61,8 +61,8 @@ python3 -m verl.trainer.main_ppo \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_webshop' \
-    trainer.experiment_name='ours_qwen2.5-1.5b_L0_0619' \
-    trainer.default_local_dir=/root/autodl-tmp/ours_qwen2.5-1.5b_L0_0619 \
+    trainer.experiment_name='ours_qwen2.5-1.5b_L0_0621' \
+    trainer.default_local_dir=/root/autodl-tmp/ours_qwen2.5-1.5b_L0_0621 \
     trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.resume_mode=auto \

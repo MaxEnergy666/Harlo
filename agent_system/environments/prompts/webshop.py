@@ -17,7 +17,7 @@ First, plan the entire task by breaking it down into high-level steps within <pl
 step 1: xxx, step 2: xxx, step 3: xxx, etc.
 </planning>
 
-After your plan, you MUST select and present an appropriate action for the current step within <action> </action> tags.
+You MUST output your plan within <planning> </planning> tags only. Do not output any action tags.
 """
 
 WEBSHOP_TEMPLATE = """
