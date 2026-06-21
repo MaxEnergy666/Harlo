@@ -159,7 +159,7 @@ def process_trajectory_rlvmr_rewards(
                 if use_credit_assignment:
                     # 信用分配：根据outcome_reward的值设置planning_reward
                     # outcome_reward为0时，planning_reward = -10；outcome_reward为10时，planning_reward = 10
-                    planning_reward_value = 10.0 if outcome_reward > 0 else 0
+                    planning_reward_value = 10.0 if outcome_reward > 0 else -10.0
                     planning_reward = credit_assignment_coef * contribution_coeff * planning_reward_value
                 else:
                     planning_reward = config.algorithm.rlvmr.planning_reward
