@@ -27,12 +27,65 @@ def extract_action_from_response(response):
 
 def adjust_prompt_for_planner_only(prompt):
     """调整PLANNER的提示词，只要求输出planning，不输出action"""
-    # 移除最后关于action的指令
+    # 移除"After your plan, you MUST select and present an appropriate action..."这句话
     prompt = prompt.replace(
         "After your plan, you MUST select and present an appropriate action for the current step within <action> </action> tags.",
-        "You MUST output your plan within <planning> </planning> tags only. Do not output any action tags."
+        ""
     )
+    
+    # 移除"Specify the next action following these guidelines:"及其后面的所有内容
+    # 找到这个标记的位置
+    specify_marker = "Specify the next action following these guidelines:"
+    specify_pos = prompt.find(specify_marker)
+    if specify_pos != -1:
+        # 从这个位置开始截断，只保留前面的内容
+        prompt = prompt[:specify_pos]
+    
+    # 添加新的指令
+    prompt = prompt.rstrip() + "\n\nYou MUST output your plan within <planning> </planning> tags only. Do not output any action tags.\n"
+    
     return prompt
+
+
+def build_executor_prompt_for_step2(task_description, observation, planning, admissible_actions):
+    """构建step 2的EXECUTOR prompt"""
+    # Step 2是第一个action步骤，step_count=1, current_step=2
+    # history_length=1, action_history包含step 1的action（空）
+    
+    executor_prompt = f"""
+You are an expert EXECUTOR operating in the ALFRED Embodied Environment.
+Your current task is: {task_description}
+
+Prior to this step, you have already taken 1 step(s). Below are the most recent 1 observations and the corresponding actions you took: [Observation 1: '{observation}', Action 1: '']
+You are now at step 2 and your current observation is: {observation}
+Your admissible actions of the current situation are: [{admissible_actions}].
+
+Your previous overall plan is: {planning}. Please strictly adhere to your plan.
+
+As an EXECUTOR, your role is to execute actions based on the plan provided by the PLANNER. You should NOT output any reasoning tags - simply select and execute the most appropriate action for the current step.
+
+You MUST output your selected action within <action> </action> tags only.
+
+Specify the next action following these guidelines:
+1. Object and Receptacle References: Use specific identifiers:
+- [obj id] for objects (e.g., apple 1).
+- [recep id] for receptacles (e.g., countertop 1).
+2. Action Validity: Follow the exact format below. Any deviation renders the action invalid:
+Valid actions: go to [recep id], take [obj id] from [recep id], put [obj id] in/on [recep id], open/close [recep id], use [obj id], heat/cool/clean [obj id] with [recep id]
+
+<action>
+Choose the most appropriate action from the valid actions.
+</action>
+"""
+    return executor_prompt
+
+
+def extract_admissible_actions_from_prompt(prompt):
+    """从prompt中提取admissible actions"""
+    match = re.search(r'Your admissible actions of the current situation are: \[(.*?)\]', prompt)
+    if match:
+        return match.group(1)
+    return ""
 
 
 def process_task_data(task_data):
@@ -67,11 +120,24 @@ def process_task_data(task_data):
         
         # 创建新的step 2，包含原来step 1的action
         if step1_action:
+            # 提取task description和admissible actions
+            task_desc_match = re.search(r'Your current task is: (.*?)\n', step1['prompt'])
+            task_description = task_desc_match.group(1) if task_desc_match else ""
+            admissible_actions = extract_admissible_actions_from_prompt(step1['prompt'])
+            
+            # 构建EXECUTOR prompt
+            executor_prompt = build_executor_prompt_for_step2(
+                task_description,
+                step1['obs'],
+                planning_content,
+                admissible_actions
+            )
+            
             # step 2的observation保持与step 1相同
             new_step2 = {
                 "step": 2,
                 "obs": step1['obs'],  # 环境不变，observation相同
-                "prompt": step1['prompt'],  # 使用原来的prompt（包含action要求）
+                "prompt": executor_prompt,  # 使用EXECUTOR prompt
                 "response": step1_action
             }
             new_steps.append(new_step2)
@@ -121,13 +187,13 @@ def process_environment_data(env_name, input_file, output_file):
 
 def main():
     # 处理SciWorld数据
-    sciworld_input = Path("/root/EXPERIMENT.TA.Webshop/data/sciworld_cold-start.json")
-    sciworld_output = Path("/root/EXPERIMENT.TA.Webshop/data/sciworld_cold-start_adjusted.json")
-    process_environment_data("SciWorld", sciworld_input, sciworld_output)
+    # sciworld_input = Path("/root/EXPERIMENT.TA.Webshop/data/sciworld_cold-start.json")
+    # sciworld_output = Path("/root/EXPERIMENT.TA.Webshop/data/sciworld_cold-start_plan_exec.json")
+    # process_environment_data("SciWorld", sciworld_input, sciworld_output)
     
     # 处理AlfWorld数据
     alfworld_input = Path("/root/EXPERIMENT.TA.Webshop/data/alfworld_cold-start.json")
-    alfworld_output = Path("/root/EXPERIMENT.TA.Webshop/data/alfworld_cold-start_adjusted.json")
+    alfworld_output = Path("/root/EXPERIMENT.TA.Webshop/data/alfworld_cold-start_plan_exec.json")
     process_environment_data("AlfWorld", alfworld_input, alfworld_output)
     
     print("\n所有环境数据处理完成！")

@@ -8,13 +8,6 @@ Your admissible actions of the current situation are: [{admissible_actions}].
 First, plan the entire task by breaking it down into high-level steps within <planning> </planning> tags. Focus on outlining the full sequence required to complete the overall task, not just the immediate next action. It is necessary to list all the points separately. eg, step 1: xxx, step 2: xxx, step 3: xxx, etc.
 
 You MUST output your plan within <planning> </planning> tags only. Do not output any action tags.
-
-Specify the next action following these guidelines:
-1. Object and Receptacle References: Use specific identifiers:
-- [obj id] for objects (e.g., apple 1).
-- [recep id] for receptacles (e.g., countertop 1).
-2. Action Validity: Follow the exact format below. Any deviation renders the action invalid:
-Valid actions: go to [recep id], take [obj id] from [recep id], put [obj id] in/on [recep id], open/close [recep id], use [obj id], heat/cool/clean [obj id] with [recep id]
 """
 
 ALFWORLD_TEMPLATE_MC = """
