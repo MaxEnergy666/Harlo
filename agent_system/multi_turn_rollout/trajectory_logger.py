@@ -254,6 +254,7 @@ class TrajectoryLogger:
                 reasoning_content = match.group(1).strip()
 
         action_match = re.findall(r'<action>(.*?)</action>', full_output, re.DOTALL)
+        # First step may not have action tag (only planning)
         action = action_match[0].strip() if action_match else ''
 
         return {
@@ -266,6 +267,7 @@ class TrajectoryLogger:
     def _check_repeated_action(self, traj_steps, current_idx):
         current_output = traj_steps[current_idx].get('full_output', '')
         current_actions = re.findall(r'<action>(.*?)</action>', current_output, re.DOTALL)
+        # First step may not have action tag (only planning)
         if not current_actions:
             return False
         current_action = current_actions[0].strip()
@@ -276,6 +278,7 @@ class TrajectoryLogger:
                 continue
             prev_output = prev_step.get('full_output', '')
             prev_actions = re.findall(r'<action>(.*?)</action>', prev_output, re.DOTALL)
+            # Skip if previous step has no action (first step with only planning)
             if prev_actions and prev_actions[0].strip() == current_action:
                 return True
         return False

@@ -52,24 +52,49 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
         full_output = copy.deepcopy(text_actions)
         # Calculate step indices for each action based on buffer lengths
         step_indices = [len(buffer) for buffer in self.buffers]
-        actions, valids, plannings, action_available = self.projection_f(text_actions, self.envs.get_admissible_commands, step_indices=step_indices)
-        text_obs, image_obs, rewards, dones, infos = self.envs.step(actions)
-        self.save_to_history_buffer(self.pre_text_obs, actions, full_output, plannings)
-        self.pre_text_obs = text_obs
+        
+        # Check if this is the first step (planning only)
+        is_first_step = all(idx == 0 for idx in step_indices)
+        
+        if is_first_step and self.meta_think:
+            # First step: only extract planning, don't execute action
+            # Call projection_f to validate format
+            actions, valids, plannings, action_available = self.projection_f(text_actions, self.envs.get_admissible_commands, step_indices=step_indices)
+            
+            # Save planning to history buffer without executing action
+            for i in range(len(text_actions)):
+                self.buffers[i].append({'text_obs': self.pre_text_obs[i], 'action': '', 'full_output': text_actions[i]})
+                if plannings[i] is not None:
+                    self.plannings[i] = plannings[i]
+            
+            # Return same observation (no environment change)
+            full_text_obs = self.build_text_obs(self.pre_text_obs, self.envs.get_admissible_commands)
+            infos = [{'is_action_valid': to_numpy(valids[i]), 'action_available': to_numpy(action_available[i]), 'full_output': full_output[i]} for i in range(len(text_actions))]
+            next_observations = {'text': full_text_obs, 'image': None, 'anchor': self.pre_text_obs}
+            rewards = np.zeros(len(text_actions), dtype=np.float32)
+            dones = np.zeros(len(text_actions), dtype=bool)
+            
+            return next_observations, rewards, dones, infos
+        else:
+            # Normal step: execute action
+            actions, valids, plannings, action_available = self.projection_f(text_actions, self.envs.get_admissible_commands, step_indices=step_indices)
+            text_obs, image_obs, rewards, dones, infos = self.envs.step(actions)
+            self.save_to_history_buffer(self.pre_text_obs, actions, full_output, plannings)
+            self.pre_text_obs = text_obs
 
-        full_text_obs = self.build_text_obs(text_obs, self.envs.get_admissible_commands)
-        if infos[0].get("extra.gamefile") is None:
-            infos = set_gamefile(infos, self.gamefile)
+            full_text_obs = self.build_text_obs(text_obs, self.envs.get_admissible_commands)
+            if infos[0].get("extra.gamefile") is None:
+                infos = set_gamefile(infos, self.gamefile)
 
-        # add action_valid to infos
-        for i, info in enumerate(infos):
-            info['is_action_valid'] = to_numpy(valids[i])
-            info['action_available'] = to_numpy(action_available[i])
-        next_observations = {'text': full_text_obs, 'image': image_obs, 'anchor': text_obs}
-        rewards = to_numpy(rewards)
-        dones = to_numpy(dones)
+            # add action_valid to infos
+            for i, info in enumerate(infos):
+                info['is_action_valid'] = to_numpy(valids[i])
+                info['action_available'] = to_numpy(action_available[i])
+            next_observations = {'text': full_text_obs, 'image': image_obs, 'anchor': text_obs}
+            rewards = to_numpy(rewards)
+            dones = to_numpy(dones)
 
-        return next_observations, rewards, dones, infos
+            return next_observations, rewards, dones, infos
 
     def extract_task(self, text_obs: List[str]):
         for obs in text_obs:
@@ -230,10 +255,17 @@ class SciWorldEnvironmentManager(EnvironmentManagerBase):
         meta_think = self.config is not None and self.config.env.sciworld.meta_think if hasattr(self.config.env, 'sciworld') and hasattr(self.config.env.sciworld, 'meta_think') else False
         # Calculate step_idx for each environment based on buffer length
         step_indices = [len(self.buffers[i]) if self.buffers else 0 for i in range(len(text_actions))]
-        actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_possible_actions, step_indices=step_indices)
-
-        plannings = []
-        if meta_think:
+        
+        # Check if this is the first step (planning only)
+        is_first_step = all(idx == 0 for idx in step_indices)
+        
+        if is_first_step and meta_think:
+            # First step: only extract planning, don't execute action
+            # Call projection_f to validate format
+            actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_possible_actions, step_indices=step_indices)
+            
+            # Extract plannings
+            plannings = []
             for action in text_actions:
                 planning = None
                 if "<planning>" in action and "</planning>" in action:
@@ -244,27 +276,58 @@ class SciWorldEnvironmentManager(EnvironmentManagerBase):
                     if start_idx != -1 and end_idx != -1:
                         planning = action[start_idx + len(start_tag):end_idx].strip()
                 plannings.append(planning)
+            
+            # Save planning to history buffer without executing action
+            for i in range(len(text_actions)):
+                self.buffers[i].append({'text_obs': self.pre_text_obs[i], 'action': '', 'full_output': text_actions[i]})
+                if plannings[i] is not None:
+                    self.plannings[i] = plannings[i]
+            
+            # Return same observation (no environment change)
+            infos = [{'is_action_valid': to_numpy(valids[i]), 'full_output': full_output[i], 'action_available': to_numpy(action_available[i]), 'score': -1, 'available_actions': self.envs.get_possible_actions[i]} for i in range(len(text_actions))]
+            full_text_obs = self.build_text_obs(self.pre_text_obs, [info['available_actions'] for info in infos])
+            next_observations = {'text': full_text_obs, 'anchor': self.pre_text_obs}
+            rewards = np.zeros(len(text_actions), dtype=np.float32)
+            dones = np.zeros(len(text_actions), dtype=bool)
+            
+            return next_observations, rewards, dones, infos
         else:
-            plannings = [None] * len(text_actions)
+            # Normal step: execute action
+            actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_possible_actions, step_indices=step_indices)
 
-        text_obs, rewards, dones, infos = self.envs.step(actions)
-        self.save_to_history_buffer(self.pre_text_obs, actions, full_output, plannings)
-        self.pre_text_obs = text_obs
+            plannings = []
+            if meta_think:
+                for action in text_actions:
+                    planning = None
+                    if "<planning>" in action and "</planning>" in action:
+                        start_tag = "<planning>"
+                        end_tag = "</planning>"
+                        start_idx = action.find(start_tag)
+                        end_idx = action.find(end_tag)
+                        if start_idx != -1 and end_idx != -1:
+                            planning = action[start_idx + len(start_tag):end_idx].strip()
+                    plannings.append(planning)
+            else:
+                plannings = [None] * len(text_actions)
 
-        full_text_obs = self.build_text_obs(text_obs, [info['available_actions'] for info in infos])
+            text_obs, rewards, dones, infos = self.envs.step(actions)
+            self.save_to_history_buffer(self.pre_text_obs, actions, full_output, plannings)
+            self.pre_text_obs = text_obs
 
-        # add action_valid to infos
-        for i, info in enumerate(infos):
-            info['is_action_valid'] = to_numpy(valids[i])
-            info['full_output'] = full_output[i]
-            info['action_available'] = to_numpy(action_available[i])
-            info['score'] = info.get('score', -1)
+            full_text_obs = self.build_text_obs(text_obs, [info['available_actions'] for info in infos])
 
-        next_observations = {'text': full_text_obs, 'anchor': text_obs}
-        rewards = to_numpy(rewards)
-        dones = to_numpy(dones)
+            # add action_valid to infos
+            for i, info in enumerate(infos):
+                info['is_action_valid'] = to_numpy(valids[i])
+                info['full_output'] = full_output[i]
+                info['action_available'] = to_numpy(action_available[i])
+                info['score'] = info.get('score', -1)
 
-        return next_observations, rewards, dones, infos
+            next_observations = {'text': full_text_obs, 'anchor': text_obs}
+            rewards = to_numpy(rewards)
+            dones = to_numpy(dones)
+
+            return next_observations, rewards, dones, infos
 
     def extract_task_descriptions(self, infos: List[dict]):
         for info in infos:
@@ -399,10 +462,17 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
         meta_think = self.config is not None and self.config.env.webshop.meta_think if hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'meta_think') else False
         # Calculate step_idx for each environment based on buffer length
         step_indices = [len(self.buffers[i]) if self.buffers else 0 for i in range(len(text_actions))]
-        actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_available_actions, step_indices=step_indices)
-
-        plannings = []
-        if meta_think:
+        
+        # Check if this is the first step (planning only)
+        is_first_step = all(idx == 0 for idx in step_indices)
+        
+        if is_first_step and meta_think:
+            # First step: only extract planning, don't execute action
+            # Call projection_f to validate format
+            actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_available_actions, step_indices=step_indices)
+            
+            # Extract plannings
+            plannings = []
             for action in text_actions:
                 planning = None
                 if "<planning>" in action and "</planning>" in action:
@@ -413,31 +483,65 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
                     if start_idx != -1 and end_idx != -1:
                         planning = action[start_idx + len(start_tag):end_idx].strip()
                 plannings.append(planning)
+            
+            # Save planning to history buffer without executing action
+            for i in range(len(text_actions)):
+                self.buffers[i].append({'text_obs': self.pre_text_obs[i], 'action': '', 'full_output': text_actions[i]})
+                if plannings[i] is not None:
+                    self.plannings[i] = plannings[i]
+            
+            # Return same observation (no environment change)
+            infos = [{'is_action_valid': to_numpy(valids[i]), 'full_output': full_output[i], 'action_available': to_numpy(action_available[i]), 'available_actions': self.envs.get_available_actions[i]} for i in range(len(text_actions))]
+            next_observations = {
+                'text': self.build_text_obs(self.pre_text_obs, infos),
+                'image': None,
+                'anchor': self.pre_text_obs.copy()
+            }
+            rewards = np.zeros(len(text_actions), dtype=np.float32)
+            dones = np.zeros(len(text_actions), dtype=bool)
+            
+            return next_observations, rewards, dones, infos
         else:
-            plannings = [None] * len(text_actions)
+            # Normal step: execute action
+            actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_available_actions, step_indices=step_indices)
 
-        next_obs, rewards, dones, infos = self.envs.step(actions)
+            plannings = []
+            if meta_think:
+                for action in text_actions:
+                    planning = None
+                    if "<planning>" in action and "</planning>" in action:
+                        start_tag = "<planning>"
+                        end_tag = "</planning>"
+                        start_idx = action.find(start_tag)
+                        end_idx = action.find(end_tag)
+                        if start_idx != -1 and end_idx != -1:
+                            planning = action[start_idx + len(start_tag):end_idx].strip()
+                    plannings.append(planning)
+            else:
+                plannings = [None] * len(text_actions)
 
-        next_obs = self.format_obs(next_obs)
+            next_obs, rewards, dones, infos = self.envs.step(actions)
 
-        self.save_to_history_buffer(self.pre_text_obs, actions, full_output, plannings)
-        self.pre_text_obs = next_obs
+            next_obs = self.format_obs(next_obs)
 
-        next_observations = {
-            'text': self.build_text_obs(next_obs, infos),
-            'image': None,
-            'anchor': next_obs.copy()
-        }
-        # add action_valid to infos
-        for i, info in enumerate(infos):
-            info['is_action_valid'] = to_numpy(valids[i])
-            info['full_output'] = full_output[i]
-            info['action_available'] = to_numpy(action_available[i])
+            self.save_to_history_buffer(self.pre_text_obs, actions, full_output, plannings)
+            self.pre_text_obs = next_obs
 
-        rewards = to_numpy(rewards)
-        dones = to_numpy(dones)
+            next_observations = {
+                'text': self.build_text_obs(next_obs, infos),
+                'image': None,
+                'anchor': next_obs.copy()
+            }
+            # add action_valid to infos
+            for i, info in enumerate(infos):
+                info['is_action_valid'] = to_numpy(valids[i])
+                info['full_output'] = full_output[i]
+                info['action_available'] = to_numpy(action_available[i])
 
-        return next_observations, rewards, dones, infos
+            rewards = to_numpy(rewards)
+            dones = to_numpy(dones)
+
+            return next_observations, rewards, dones, infos
 
     def extract_task(self, text_obs: List[str]):
         tasks = []
