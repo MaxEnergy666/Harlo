@@ -4,7 +4,7 @@ ENV=alfworld
 
 python3 -m examples.data_preprocess.cold_start_data \
     --local_dir=$HOME/data/$ENV \
-    --data_source=/root/EXPERIMENT.TA.Webshop/data/alfworld_cold-start.json
+    --data_source=/root/EXPERIMENT.TA.Webshop/data/alfworld_cold-start_plan_exec.json
 
 torchrun  --standalone --nnodes=1 --nproc_per_node=2 \
     -m verl.trainer.fsdp_sft_trainer \
