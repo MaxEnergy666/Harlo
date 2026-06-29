@@ -161,7 +161,7 @@ def compute_all_monitor_logprobs(
 
             logprob_with = logprob_with_list[i]
             logprob_without = logprob_without_list[i]
-            logprob_diff = logprob_with - logprob_without
+            logprob_diff = abs(logprob_with - logprob_without)
 
             # 更新步骤数据
             step_data = total_batch_list[traj_idx][step_idx]
@@ -348,9 +348,9 @@ def compute_monitor_logprob_with_without_planning(
                     else:
                         logprob_without[idx] = float(log_probs_mean[i])
 
-        # 计算差值
+        # 计算差值（绝对值）
         for idx in monitor_indices:
-            logprob_diff[idx] = logprob_with[idx] - logprob_without[idx]
+            logprob_diff[idx] = abs(logprob_with[idx] - logprob_without[idx])
 
     except Exception as e:
         print(f"[Monitor LogProb] Error computing log_prob: {e}")

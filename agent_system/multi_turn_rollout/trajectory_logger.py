@@ -40,11 +40,11 @@ def compute_contribution_coeffs(total_batch_list):
                 logprob_diffs.append(logprob_diff)
         traj_logprob_diffs.append(logprob_diffs)
 
-    # 计算所有轨迹的总信息增益 G（使用求和而非平均）
+    # 计算所有轨迹的总信息增益 G（求和后除以轨迹步数）
     traj_G = []
     for diffs in traj_logprob_diffs:
         if diffs:
-            G = np.sum(diffs)  # 改为求和，而非平均
+            G = np.sum(diffs) / len(diffs)  # 求和后除以步数
         else:
             G = 0.0
         traj_G.append(G)
