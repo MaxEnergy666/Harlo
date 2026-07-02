@@ -20,6 +20,7 @@ def compute_contribution_coeffs(total_batch_list):
         traj_G: 每个轨迹的平均信息增益
         traj_G_normalized: 标准化后的 G
         traj_contribution_coeff: 贡献系数（sigmoid 标准化后的 G）
+        step_contribution_coeffs: 每个步骤的贡献系数列表（用于executor奖励）
     """
     # 首先收集所有轨迹的 logprob_diff 以计算组内统计量
     traj_logprob_diffs = []
@@ -70,7 +71,28 @@ def compute_contribution_coeffs(total_batch_list):
         traj_G_normalized.append(G_normalized)
         traj_contribution_coeff.append(contribution_coeff)
 
-    return traj_G, traj_G_normalized, traj_contribution_coeff
+    # 计算步骤级贡献系数（用于executor奖励）
+    step_contribution_coeffs = []
+    for traj_idx, trajectory in enumerate(total_batch_list):
+        step_coeffs = []
+        active_steps = [s for s in trajectory if s.get('active_masks', False)]
+        
+        # 为每个executor步骤计算独立的贡献系数
+        for step_idx, step in enumerate(active_steps):
+            if step_idx == 0:
+                # planning步骤不需要步骤级贡献系数
+                step_coeffs.append(None)
+            else:
+                logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
+                
+                # 直接使用sigmoid，不进行标准化
+                # sigmoid归一化到[-1, 1]
+                step_coeff = 2 / (1 + np.exp(-logprob_diff)) - 1
+                step_coeffs.append(step_coeff)
+        
+        step_contribution_coeffs.append(step_coeffs)
+
+    return traj_G, traj_G_normalized, traj_contribution_coeff, step_contribution_coeffs
 
 
 class TrajectoryLogger:
@@ -97,10 +119,10 @@ class TrajectoryLogger:
 
         # 计算贡献系数（如果未提供）
         if contribution_coeffs is None:
-            traj_G, traj_G_normalized, traj_contribution_coeff = compute_contribution_coeffs(total_batch_list)
+            traj_G, traj_G_normalized, traj_contribution_coeff, step_contribution_coeffs = compute_contribution_coeffs(total_batch_list)
         else:
             # 如果提供了 contribution_coeffs，需要重新计算 G 和 G_normalized
-            traj_G, traj_G_normalized, _ = compute_contribution_coeffs(total_batch_list)
+            traj_G, traj_G_normalized, _, step_contribution_coeffs = compute_contribution_coeffs(total_batch_list)
             traj_contribution_coeff = contribution_coeffs
 
         for i in range(len(total_batch_list)):

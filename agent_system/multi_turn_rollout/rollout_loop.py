@@ -550,9 +550,10 @@ class TrajectoryCollector:
 
         # 计算贡献系数（用于信用分配）
         contribution_coeffs = None
+        step_contribution_coeffs = None
         traj_G, traj_G_normalized, traj_contribution_coeff = None, None, None
         if self.config.algorithm.rlvmr.enable:
-            traj_G, traj_G_normalized, traj_contribution_coeff = compute_contribution_coeffs(total_batch_list)
+            traj_G, traj_G_normalized, traj_contribution_coeff, step_contribution_coeffs = compute_contribution_coeffs(total_batch_list)
             if getattr(self.config.algorithm.rlvmr, 'use_credit_assignment', False):
                 contribution_coeffs = traj_contribution_coeff
 
@@ -562,7 +563,8 @@ class TrajectoryCollector:
                 trajectory_list=total_batch_list,
                 config=self.config,
                 episode_rewards=total_episode_rewards,
-                contribution_coeffs=contribution_coeffs
+                contribution_coeffs=contribution_coeffs,
+                step_contribution_coeffs=step_contribution_coeffs
             )
 
         # Create trajectory data

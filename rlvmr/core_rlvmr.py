@@ -23,6 +23,9 @@ def compute_rlvmr_outcome_advantage(
         raise ValueError(f"Unknown mode: {mode}")
     if tag_types is None:
         tag_types = np.array(['none'] * len(index))
+    # 计算episode级别的advantages（基于token_level_rewards）
+    episode_advantages = episode_norm_reward(token_level_rewards, eos_mask, index, epsilon, remove_std)
+    # 计算step级别的advantages（基于rlvmr_rewards）
     step_advantages = step_norm_reward_by_tag(
         step_rewards=rlvmr_rewards,
         eos_mask=eos_mask,
@@ -32,9 +35,10 @@ def compute_rlvmr_outcome_advantage(
         remove_std=remove_std,
         traj_id=traj_id
     )
-    scores = step_advantage_w * step_advantages
+    # 最终优势值 = episode_advantages + step_advantage_w * step_advantages
+    scores = episode_advantages + step_advantage_w * step_advantages
     return scores, scores, {
-        "episode_advantages": None,
+        "episode_advantages": episode_advantages,
         "step_advantages": step_advantages,
     }
 
@@ -71,11 +75,42 @@ def episode_norm_reward(
         episode_advantages = scores.unsqueeze(-1).tile([1, response_length]) * eos_mask
     return episode_advantages
 
+def executor_step_reward(
+    outcome_reward: float,
+    contribution_coeff: float,
+    credit_assignment_coef: float
+) -> float:
+    """
+    Executor步骤奖励函数
+    
+    设计理念：
+    - 成功场景：贡献大 → executor获得bonus（鼓励遵循优秀plan）
+    - 成功场景：贡献小 → executor获得纯环境奖励（自主决策价值）
+    - 失败场景：贡献大 → executor获得较小惩罚（plan主导失败，executor责任小）
+    - 失败场景：贡献小 → executor获得更大惩罚（executor自主决策错误）
+    
+    Args:
+        outcome_reward: 结果奖励（成功=10, 失败=0）
+        contribution_coeff: 步骤级贡献系数 [0, 1]
+        credit_assignment_coef: 信用分配系数
+    
+    Returns:
+        executor_reward: executor步骤奖励
+    """
+    if outcome_reward > 0:  # 成功场景
+        executor_reward = 10 * (1 + contribution_coeff)
+    else:  # 失败场景
+        executor_reward = -10 * (1 - contribution_coeff)
+    
+    return credit_assignment_coef * executor_reward
+
+
 def process_trajectory_rlvmr_rewards(
     trajectory_list,
     config,
     episode_rewards,
-    contribution_coeffs=None
+    contribution_coeffs=None,
+    step_contribution_coeffs=None
 ):
     """
     处理轨迹的RLVMR奖励
@@ -84,8 +119,8 @@ def process_trajectory_rlvmr_rewards(
         trajectory_list: 轨迹列表
         config: 配置对象
         episode_rewards: 每个轨迹的episode奖励
-        contribution_coeffs: 每个轨迹的贡献系数，用于信用分配
-            当启用信用分配时，planning_reward = coef * contribution_coeff * outcome_reward
+        contribution_coeffs: 每个轨迹的贡献系数，用于信用分配（planning）
+        step_contribution_coeffs: 每个步骤的贡献系数，用于executor奖励分配
     """
     planning_reward_values = []
     action_reward_values = []
@@ -98,10 +133,13 @@ def process_trajectory_rlvmr_rewards(
         is_success = episode_rewards[traj_idx] > 0
         outcome_reward = episode_rewards[traj_idx]  # 结果奖励值
 
-        # 获取该轨迹的贡献系数
+        # 获取该轨迹的贡献系数（用于planning）
         contribution_coeff = 0.5  # 默认值为0.5（平均分配）
         if contribution_coeffs is not None and traj_idx < len(contribution_coeffs):
             contribution_coeff = contribution_coeffs[traj_idx]
+
+        # 获取该轨迹的步骤级贡献系数（用于executor）
+        step_coeffs = step_contribution_coeffs[traj_idx] if step_contribution_coeffs is not None else None
 
         planning_count = 0
         action_count = 0
@@ -168,17 +206,28 @@ def process_trajectory_rlvmr_rewards(
             else:
                 step_data["rlvmr_tag_type"] = "executor"
                 action_count += 1
-                if is_success:
-                    if use_credit_assignment:
-                        # action 步骤获得完整结果奖励
-                        action_reward = credit_assignment_coef * outcome_reward
-                    else:
-                        action_reward = config.algorithm.rlvmr.planning_reward
-                    step_data['rlvmr_step_reward'] = torch.tensor(action_reward)
-                    action_reward_values.append(action_reward)
+                
+                # 获取该步骤的贡献系数
+                step_coeff = 0.5  # 默认值
+                if step_coeffs is not None and step_idx < len(step_coeffs) and step_coeffs[step_idx] is not None:
+                    step_coeff = step_coeffs[step_idx]
+                
+                if use_credit_assignment:
+                    # 使用新的executor奖励函数
+                    action_reward = executor_step_reward(
+                        outcome_reward=outcome_reward,
+                        contribution_coeff=step_coeff,
+                        credit_assignment_coef=credit_assignment_coef
+                    )
                 else:
-                    step_data['rlvmr_step_reward'] = torch.tensor(0.0)
-                    action_reward_values.append(0)
+                    # 旧版本奖励逻辑（不推荐）
+                    if is_success:
+                        action_reward = config.algorithm.rlvmr.planning_reward
+                    else:
+                        action_reward = 0.0
+                
+                step_data['rlvmr_step_reward'] = torch.tensor(action_reward)
+                action_reward_values.append(action_reward)
             total_step += 1
     return trajectory_list
 

@@ -35,7 +35,7 @@ def _worker(remote, seed, task_nums, simplifications_preset, env_step_limit, jar
                 info['task_score'] = info['score']
                 isCompleted = done
                 prev_score = info['score']
-                info["won"] = isCompleted and info["score"] > 0
+                info["won"] = isCompleted and info["score"] >= 100
                 reward = compute_reward(info)
                 remote.send((observation, reward, isCompleted, info))
             elif cmd == 'reset':
