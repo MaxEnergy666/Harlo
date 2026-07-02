@@ -237,6 +237,8 @@ class TrajectoryLogger:
                     'rlvmr': {
                         'tag_type': tag_type,
                         'step_reward': step_reward_val,
+                        'step_advantage': float(step.get('step_advantage', 0.0)),
+                        'step_contribution_coeff': float(step.get('step_contribution_coeff', 1.0)),
                         'reward_reason': reward_reason,
                         'conditions': {
                             'is_success': is_success,

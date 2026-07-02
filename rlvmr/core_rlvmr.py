@@ -13,7 +13,8 @@ def compute_rlvmr_outcome_advantage(
     step_advantage_w: float = 1.0,
     mode: str = "mean_norm",
     tag_types: np.array = None,
-    traj_id: np.array = None
+    traj_id: np.array = None,
+    step_contribution_coeffs=None,
 ):
     if mode == "mean_std_norm":
         remove_std = False
@@ -35,6 +36,17 @@ def compute_rlvmr_outcome_advantage(
         remove_std=remove_std,
         traj_id=traj_id
     )
+
+    # 在step_advantage层面施加贡献系数（信用分配）
+    # episode_advantages保持不变，信用分配全部体现在step_advantages中
+    # step_contribution_coeffs: 每步的缩放系数（planner步=α，executor步=1-β），已存入non_tensor_batch
+    if step_contribution_coeffs is not None:
+        if isinstance(step_contribution_coeffs, np.ndarray):
+            coeff_tensor = torch.tensor(step_contribution_coeffs.astype(np.float32), dtype=torch.float32, device=step_advantages.device)
+        else:
+            coeff_tensor = torch.tensor(list(step_contribution_coeffs), dtype=torch.float32, device=step_advantages.device)
+        step_advantages = step_advantages * coeff_tensor.unsqueeze(-1)
+
     # 最终优势值 = episode_advantages + step_advantage_w * step_advantages
     scores = episode_advantages + step_advantage_w * step_advantages
     return scores, scores, {
@@ -77,31 +89,23 @@ def episode_norm_reward(
 
 def executor_step_reward(
     outcome_reward: float,
-    contribution_coeff: float,
     credit_assignment_coef: float
 ) -> float:
     """
     Executor步骤奖励函数
-    
-    设计理念：
-    - 成功场景：贡献大 → executor获得bonus（鼓励遵循优秀plan）
-    - 成功场景：贡献小 → executor获得纯环境奖励（自主决策价值）
-    - 失败场景：贡献大 → executor获得较小惩罚（plan主导失败，executor责任小）
-    - 失败场景：贡献小 → executor获得更大惩罚（executor自主决策错误）
-    
+
     Args:
         outcome_reward: 结果奖励（成功=10, 失败=0）
-        contribution_coeff: 步骤级贡献系数 [0, 1]
         credit_assignment_coef: 信用分配系数
-    
+
     Returns:
         executor_reward: executor步骤奖励
     """
     if outcome_reward > 0:  # 成功场景
-        executor_reward = 10 * (1 + contribution_coeff)
+        executor_reward = 10.0
     else:  # 失败场景
-        executor_reward = -10 * (1 - contribution_coeff)
-    
+        executor_reward = -10.0
+
     return credit_assignment_coef * executor_reward
 
 
@@ -151,6 +155,7 @@ def process_trajectory_rlvmr_rewards(
             is_valid = step_data["is_action_valid"]
             step_data['rlvmr_tag_type'] = "none"
             step_data['rlvmr_step_reward'] = torch.tensor(0.0)
+            step_data['step_contribution_coeff'] = 1.0  # 默认不缩放，格式错误的步骤保留原始advantage
 
             has_planning = '<planning>' in full_output and '</planning>' in full_output
             has_action = '<action>' in full_output and '</action>' in full_output
@@ -195,28 +200,24 @@ def process_trajectory_rlvmr_rewards(
                 step_data["rlvmr_tag_type"] = "<planning>"
                 planning_count += 1
                 if use_credit_assignment:
-                    # 信用分配：根据outcome_reward的值设置planning_reward
-                    # outcome_reward为0时，planning_reward = -10；outcome_reward为10时，planning_reward = 10
                     planning_reward_value = 10.0 if outcome_reward > 0 else -10.0
-                    planning_reward = credit_assignment_coef * contribution_coeff * planning_reward_value
+                    planning_reward = credit_assignment_coef * planning_reward_value
                 else:
                     planning_reward = config.algorithm.rlvmr.planning_reward
                 step_data['rlvmr_step_reward'] = torch.tensor(planning_reward)
                 planning_reward_values.append(planning_reward)
+                # planner步的贡献系数 = α（轨迹级）
+                if contribution_coeffs is not None and traj_idx < len(contribution_coeffs):
+                    step_data['step_contribution_coeff'] = contribution_coeffs[traj_idx]
+                else:
+                    step_data['step_contribution_coeff'] = 0.5
             else:
                 step_data["rlvmr_tag_type"] = "executor"
                 action_count += 1
-                
-                # 获取该步骤的贡献系数
-                step_coeff = 0.5  # 默认值
-                if step_coeffs is not None and step_idx < len(step_coeffs) and step_coeffs[step_idx] is not None:
-                    step_coeff = step_coeffs[step_idx]
-                
+
                 if use_credit_assignment:
-                    # 使用新的executor奖励函数
                     action_reward = executor_step_reward(
                         outcome_reward=outcome_reward,
-                        contribution_coeff=step_coeff,
                         credit_assignment_coef=credit_assignment_coef
                     )
                 else:
@@ -228,7 +229,42 @@ def process_trajectory_rlvmr_rewards(
                 
                 step_data['rlvmr_step_reward'] = torch.tensor(action_reward)
                 action_reward_values.append(action_reward)
+                # executor步的贡献系数 = 1 - β（步骤级）
+                sc = step_coeffs[step_idx] if step_coeffs is not None and step_idx < len(step_coeffs) and step_coeffs[step_idx] is not None else 0.0
+                step_data['step_contribution_coeff'] = 1 - sc
             total_step += 1
+
+    # 预计算step_advantage（用于日志记录）
+    # 按(uid, tag_type)分组，组内均值标准化后乘以贡献系数
+    from collections import defaultdict
+    group_rewards = defaultdict(list)
+    group_steps = defaultdict(list)
+    for traj_idx, trajectory in enumerate(trajectory_list):
+        uid = trajectory[0].get('uid', traj_idx) if trajectory else traj_idx
+        for step_data in trajectory:
+            if not step_data.get('active_masks', False):
+                continue
+            tag = step_data.get('rlvmr_tag_type', 'none')
+            reward_val = step_data.get('rlvmr_step_reward', torch.tensor(0.0))
+            if isinstance(reward_val, torch.Tensor):
+                reward_val = float(reward_val.item())
+            else:
+                reward_val = float(reward_val)
+            group_key = (uid, tag)
+            group_rewards[group_key].append(reward_val)
+            group_steps[group_key].append(step_data)
+    for group_key, rewards in group_rewards.items():
+        mean_r = np.mean(rewards) if rewards else 0.0
+        for step_data in group_steps[group_key]:
+            reward_val = step_data.get('rlvmr_step_reward', torch.tensor(0.0))
+            if isinstance(reward_val, torch.Tensor):
+                reward_val = float(reward_val.item())
+            else:
+                reward_val = float(reward_val)
+            raw_adv = reward_val - mean_r
+            coeff = step_data.get('step_contribution_coeff', 1.0)
+            step_data['step_advantage'] = raw_adv * coeff
+
     return trajectory_list
 
 def extract_rlvmr_rewards_from_batch(batch_data, device=None):

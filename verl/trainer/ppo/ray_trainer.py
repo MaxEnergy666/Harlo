@@ -265,14 +265,15 @@ def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, step_a
             raise ValueError("RLVMR tag types are not computed. Make sure rlvmr_tag_types is added to the batch.")
             
         advantages, returns, adv_details = core_rlvmr.compute_rlvmr_outcome_advantage(
-            token_level_rewards=data.batch['token_level_rewards'], 
-            rlvmr_rewards=data.batch['rlvmr_step_reward'], 
+            token_level_rewards=data.batch['token_level_rewards'],
+            rlvmr_rewards=data.batch['rlvmr_step_reward'],
             eos_mask=data.batch['response_mask'],
             index=data.non_tensor_batch['uid'],
             step_advantage_w=data.meta_info['rlvmr_step_advantage_w'],
             mode=data.meta_info['rlvmr_mode'],
             tag_types=data.non_tensor_batch['rlvmr_tag_type'],
             traj_id=data.non_tensor_batch['traj_uid'],
+            step_contribution_coeffs=data.non_tensor_batch.get('step_contribution_coeff', None),
             )
         data.batch['advantages'] = advantages
         data.batch['returns'] = returns
