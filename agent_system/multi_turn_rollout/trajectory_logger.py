@@ -85,9 +85,8 @@ def compute_contribution_coeffs(total_batch_list):
             else:
                 logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
                 
-                # 直接使用sigmoid，不进行标准化
-                # sigmoid归一化到[-1, 1]
-                step_coeff = 2 / (1 + np.exp(-logprob_diff)) - 1
+                step_coeff = 2 / (1 + np.exp(-logprob_diff * 2)) - 1
+                step_coeff = step_coeff * 2
                 step_coeffs.append(step_coeff)
         
         step_contribution_coeffs.append(step_coeffs)
