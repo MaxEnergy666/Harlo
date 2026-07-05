@@ -200,7 +200,7 @@ def process_trajectory_rlvmr_rewards(
                 step_data["rlvmr_tag_type"] = "<planning>"
                 planning_count += 1
                 if use_credit_assignment:
-                    planning_reward_value = 10.0 if outcome_reward > 0 else -10.0
+                    planning_reward_value = 10.0 if outcome_reward > 0 else -2.0
                     planning_reward = credit_assignment_coef * planning_reward_value
                 else:
                     planning_reward = config.algorithm.rlvmr.planning_reward
@@ -230,8 +230,12 @@ def process_trajectory_rlvmr_rewards(
                 step_data['rlvmr_step_reward'] = torch.tensor(action_reward)
                 action_reward_values.append(action_reward)
                 # executor步的贡献系数 = 1 - β（步骤级）
-                sc = step_coeffs[step_idx] if step_coeffs is not None and step_idx < len(step_coeffs) and step_coeffs[step_idx] is not None else 0.0
-                step_data['step_contribution_coeff'] = 1 - sc
+                # 失败轨迹不应用贡献系数，保持为1.0（不缩放）
+                if is_success:
+                    sc = step_coeffs[step_idx] if step_coeffs is not None and step_idx < len(step_coeffs) and step_coeffs[step_idx] is not None else 0.0
+                    step_data['step_contribution_coeff'] = 1 - sc
+                else:
+                    step_data['step_contribution_coeff'] = 1.0
             total_step += 1
 
     # 预计算step_advantage（用于日志记录）
