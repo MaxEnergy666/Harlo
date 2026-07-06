@@ -84,9 +84,7 @@ def compute_contribution_coeffs(total_batch_list):
                 step_coeffs.append(None)
             else:
                 logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
-                
-                step_coeff = 2 / (1 + np.exp(-logprob_diff * 2)) - 1
-                step_coeff = step_coeff * 2
+                step_coeff = 2 / (1 + np.exp(-logprob_diff)) - 1
                 step_coeffs.append(step_coeff)
         
         step_contribution_coeffs.append(step_coeffs)
