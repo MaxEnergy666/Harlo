@@ -200,7 +200,7 @@ def process_trajectory_rlvmr_rewards(
                 step_data["rlvmr_tag_type"] = "<planning>"
                 planning_count += 1
                 if use_credit_assignment:
-                    planning_reward_value = 10.0 if outcome_reward > 0 else -2.0
+                    planning_reward_value = 10.0 if outcome_reward > 0 else -10.0
                     planning_reward = credit_assignment_coef * planning_reward_value
                 else:
                     planning_reward = config.algorithm.rlvmr.planning_reward
