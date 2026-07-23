@@ -52,10 +52,10 @@ python3 -m verl.trainer.main_ppo \
     env.max_steps=30 \
     env.rollout.n=$group_size \
     env.alfworld.generalization_level=0 \
-    env.alfworld.meta_think=False \
+    env.alfworld.plan_exec=False \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
-    trainer.project_name='RLVMR' \
+    trainer.project_name='Harlo' \
     trainer.experiment_name='grpo_qwen2.5_7b_L0' \
     trainer.n_gpus_per_node=8 \
     trainer.nnodes=1 \

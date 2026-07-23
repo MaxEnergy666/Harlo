@@ -1,7 +1,7 @@
 from typing import List
 import re
 
-def webshop_projection(actions: List[str], available_actions=None, meta_think=False, step_idx=0, step_indices=None):
+def webshop_projection(actions: List[str], available_actions=None, plan_exec=False, step_idx=0, step_indices=None):
     valids = [0] * len(actions)
     action_available = [False] * len(actions)
     processed_actions = []
@@ -37,8 +37,8 @@ def webshop_projection(actions: List[str], available_actions=None, meta_think=Fa
         # Set initial valid flag
         valids[i] = 1
         
-        # Validate based on meta_think mode
-        if meta_think:
+        # Validate based on plan_exec mode
+        if plan_exec:
             has_planning = "<planning>" in original_str and "</planning>" in original_str
             has_action = "<action>" in original_str and "</action>" in original_str
 

@@ -19,7 +19,7 @@ torchrun  --standalone --nnodes=1 --nproc_per_node=8 \
     data.micro_batch_size_per_gpu=16 \
     model.partial_pretrain=Qwen/Qwen2.5-7B-Instruct \
     trainer.default_hdfs_dir=null \
-    trainer.project_name=RLVMR \
+    trainer.project_name=Harlo \
     trainer.experiment_name=qwen7b_cold-start \
     trainer.total_epochs=5 \
     trainer.default_local_dir=./checkpoints/cold_start/alfworld/qwen7b \

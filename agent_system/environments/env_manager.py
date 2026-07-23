@@ -42,7 +42,7 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
         self.plannings = ["No plan."] * len(text_obs)
         self.tasks = []
         self.pre_text_obs = text_obs
-        self.meta_think = self.config is not None and self.config.env.alfworld.meta_think if hasattr(self.config.env, 'alfworld') and hasattr(self.config.env.alfworld, 'meta_think') else False
+        self.plan_exec = self.config is not None and self.config.env.alfworld.plan_exec if hasattr(self.config.env, 'alfworld') and hasattr(self.config.env.alfworld, 'plan_exec') else False
         self.extract_task(text_obs)
 
         full_text_obs = self.build_text_obs(text_obs, self.envs.get_admissible_commands, init=True)
@@ -56,7 +56,7 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
         # Check if this is the first step (planning only)
         is_first_step = all(idx == 0 for idx in step_indices)
         
-        if is_first_step and self.meta_think:
+        if is_first_step and self.plan_exec:
             # First step: only extract planning, don't execute action
             # Call projection_f to validate format
             actions, valids, plannings, action_available = self.projection_f(text_actions, self.envs.get_admissible_commands, step_indices=step_indices)
@@ -110,7 +110,7 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
         This function builds the text observation for the agent.
         """
         postprocess_text_obs = []
-        if self.meta_think:
+        if self.plan_exec:
             _ALFWORLD_TEMPLATE_NO_HIS = ALFWORLD_TEMPLATE_NO_HIS_MC
             _ALFWORLD_TEMPLATE = ALFWORLD_TEMPLATE_MC
         elif self.config is not None and self.config.env.alfworld.action_only:
@@ -125,7 +125,7 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
             reformatted_admissible_actions = "\n ".join(f"'{s}'" for s in admissible_actions[i] if s != 'help')
 
             if init or history_length <= 0:
-                if self.meta_think:
+                if self.plan_exec:
                     obs = _ALFWORLD_TEMPLATE_NO_HIS.format(
                         task_description=self.tasks[i],
                         current_observation=text_obs[i],
@@ -152,7 +152,7 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
                     env_obs = record["text_obs"]
                     action_history += f"\n[Observation {step_number}: '{env_obs}', Action {step_number}: '{action}']"
 
-                if self.meta_think:
+                if self.plan_exec:
                     history_think_length = min(3, len(self.buffers[i]))
                     start_index = len(self.buffers[i]) - history_think_length
                     action_history += "\n- recent reasoning process: \n" 
@@ -160,7 +160,7 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
                         step_number = start_index + j + 1
                         action_history += f"[Observation {step_number}: {record['text_obs']}, output: '{record['full_output']}']\n"
 
-                if self.meta_think:
+                if self.plan_exec:
                     obs = _ALFWORLD_TEMPLATE.format(
                         task_description=self.tasks[i],
                         step_count=len(self.buffers[i]),
@@ -223,8 +223,8 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
                 success[f"{task}_success_rate"].append(won_value)
                 break
 
-    def _set_meta_think(self, type: bool):
-        self.meta_think = type
+    def _set_plan_exec(self, type: bool):
+        self.plan_exec = type
 
 
 class SciWorldEnvironmentManager(EnvironmentManagerBase):
@@ -232,7 +232,7 @@ class SciWorldEnvironmentManager(EnvironmentManagerBase):
         self.buffers = None
         self.config = config
         self.plannings = []
-        self.meta_think = self.config is not None and self.config.env.sciworld.meta_think if hasattr(self.config.env, 'sciworld') and hasattr(self.config.env.sciworld, 'meta_think') else False
+        self.plan_exec = self.config is not None and self.config.env.sciworld.plan_exec if hasattr(self.config.env, 'sciworld') and hasattr(self.config.env.sciworld, 'plan_exec') else False
         super().__init__(envs, projection_f, env_name)
 
     def reset(self):
@@ -252,17 +252,17 @@ class SciWorldEnvironmentManager(EnvironmentManagerBase):
 
     def step(self, text_actions: List[str]):
         full_output = copy.deepcopy(text_actions)
-        meta_think = self.config is not None and self.config.env.sciworld.meta_think if hasattr(self.config.env, 'sciworld') and hasattr(self.config.env.sciworld, 'meta_think') else False
+        plan_exec = self.config is not None and self.config.env.sciworld.plan_exec if hasattr(self.config.env, 'sciworld') and hasattr(self.config.env.sciworld, 'plan_exec') else False
         # Calculate step_idx for each environment based on buffer length
         step_indices = [len(self.buffers[i]) if self.buffers else 0 for i in range(len(text_actions))]
         
         # Check if this is the first step (planning only)
         is_first_step = all(idx == 0 for idx in step_indices)
         
-        if is_first_step and meta_think:
+        if is_first_step and plan_exec:
             # First step: only extract planning, don't execute action
             # Call projection_f to validate format
-            actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_possible_actions, step_indices=step_indices)
+            actions, valids, action_available = self.projection_f(text_actions, plan_exec=plan_exec, available_actions=self.envs.get_possible_actions, step_indices=step_indices)
             
             # Extract plannings
             plannings = []
@@ -293,10 +293,10 @@ class SciWorldEnvironmentManager(EnvironmentManagerBase):
             return next_observations, rewards, dones, infos
         else:
             # Normal step: execute action
-            actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_possible_actions, step_indices=step_indices)
+            actions, valids, action_available = self.projection_f(text_actions, plan_exec=plan_exec, available_actions=self.envs.get_possible_actions, step_indices=step_indices)
 
             plannings = []
-            if meta_think:
+            if plan_exec:
                 for action in text_actions:
                     planning = None
                     if "<planning>" in action and "</planning>" in action:
@@ -341,7 +341,7 @@ class SciWorldEnvironmentManager(EnvironmentManagerBase):
         This function builds the text observation for the agent.
         """
         postprocess_text_obs = []
-        if self.meta_think:
+        if self.plan_exec:
             _SCIWORLD_TEMPLATE_NO_HIS = SCIWORLD_TEMPLATE_NO_HIS_MC
             _SCIWORLD_TEMPLATE = SCIWORLD_TEMPLATE_MC
         else:
@@ -373,7 +373,7 @@ class SciWorldEnvironmentManager(EnvironmentManagerBase):
                     action = record["action"]
                     action_history += f"\n[Step {step_number}, Observation {step_number}: '{env_obs}', Action {step_number}: '{action}']"
 
-                if self.config is not None and hasattr(self.config.env, 'sciworld') and hasattr(self.config.env.sciworld, 'meta_think') and self.config.env.sciworld.meta_think:
+                if self.config is not None and hasattr(self.config.env, 'sciworld') and hasattr(self.config.env.sciworld, 'plan_exec') and self.config.env.sciworld.plan_exec:
                     history_think_length = min(3, len(self.buffers[i]))
                     start_index = len(self.buffers[i]) - history_think_length
                     action_history += "\n- recent reasoning process: \n" 
@@ -428,15 +428,15 @@ class SciWorldEnvironmentManager(EnvironmentManagerBase):
                 success['success_rate'].append(won_value)
                 return
 
-    def _set_meta_think(self, type: bool):
-        self.meta_think = type
+    def _set_plan_exec(self, type: bool):
+        self.plan_exec = type
 
 class WebshopEnvironmentManager(EnvironmentManagerBase):
     def __init__(self, envs, projection_f, env_name, config=None):
         self.buffers = None
         self.config = config
         self.plannings = []
-        self.meta_think = self.config is not None and self.config.env.webshop.meta_think if hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'meta_think') else False
+        self.plan_exec = self.config is not None and self.config.env.webshop.plan_exec if hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'plan_exec') else False
         super().__init__(envs, projection_f, env_name)
     
     def reset(self) -> Dict[str, Any]:
@@ -454,22 +454,22 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
             self.buffers.clear()
         self.buffers = [[] for _ in range(len(infos))]
         self.plannings = ["No plan."] * len(infos)
-        self.meta_think = self.config is not None and self.config.env.webshop.meta_think if hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'meta_think') else False
+        self.plan_exec = self.config is not None and self.config.env.webshop.plan_exec if hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'plan_exec') else False
         return observations, infos
 
     def step(self, text_actions: List[str]):
         full_output = copy.deepcopy(text_actions)
-        meta_think = self.config is not None and self.config.env.webshop.meta_think if hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'meta_think') else False
+        plan_exec = self.config is not None and self.config.env.webshop.plan_exec if hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'plan_exec') else False
         # Calculate step_idx for each environment based on buffer length
         step_indices = [len(self.buffers[i]) if self.buffers else 0 for i in range(len(text_actions))]
         
         # Check if this is the first step (planning only)
         is_first_step = all(idx == 0 for idx in step_indices)
         
-        if is_first_step and meta_think:
+        if is_first_step and plan_exec:
             # First step: only extract planning, don't execute action
             # Call projection_f to validate format
-            actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_available_actions, step_indices=step_indices)
+            actions, valids, action_available = self.projection_f(text_actions, plan_exec=plan_exec, available_actions=self.envs.get_available_actions, step_indices=step_indices)
             
             # Extract plannings
             plannings = []
@@ -503,10 +503,10 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
             return next_observations, rewards, dones, infos
         else:
             # Normal step: execute action
-            actions, valids, action_available = self.projection_f(text_actions, meta_think=meta_think, available_actions=self.envs.get_available_actions, step_indices=step_indices)
+            actions, valids, action_available = self.projection_f(text_actions, plan_exec=plan_exec, available_actions=self.envs.get_available_actions, step_indices=step_indices)
 
             plannings = []
-            if meta_think:
+            if plan_exec:
                 for action in text_actions:
                     planning = None
                     if "<planning>" in action and "</planning>" in action:
@@ -598,7 +598,7 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
         This function builds the text observation for the agent.
         """
         postprocess_text_obs = []
-        if self.meta_think:
+        if self.plan_exec:
             _WEBSHOP_TEMPLATE_NO_HIS = WEBSHOP_TEMPLATE_NO_HIS
             _WEBSHOP_TEMPLATE = WEBSHOP_TEMPLATE
         else:
@@ -628,7 +628,7 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
                     env_obs = record["text_obs"]
                     action_history += f"\n[Observation {step_number}: '{env_obs}', Action {step_number}: '{action}']"
 
-                if self.config is not None and hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'meta_think') and self.config.env.webshop.meta_think:
+                if self.config is not None and hasattr(self.config.env, 'webshop') and hasattr(self.config.env.webshop, 'plan_exec') and self.config.env.webshop.plan_exec:
                     history_think_length = min(3, len(self.buffers[i]))
                     start_index = len(self.buffers[i]) - history_think_length
                     action_history += "\n- recent reasoning process: \n" 
@@ -689,7 +689,7 @@ def make_envs(config):
         raise ValueError("config.env.rollout.n should be an integer")
     group_n = config.env.rollout.n if config.env.rollout.n > 0 else 1
     if "alfworld" in config.env.env_name.lower():
-        from agent_system.environments.env_package.alfworld import build_alfworld_envs, alfworld_projection, alfworld_projection_rlvmr
+        from agent_system.environments.env_package.alfworld import build_alfworld_envs, alfworld_projection, alfworld_projection_plan_exec
         if config.env.env_name == 'alfworld/AlfredThorEnv':
             alf_config_path = os.path.join(os.path.dirname(__file__), 'env_package/alfworld/configs/config_tw.yaml')
         elif config.env.env_name == 'alfworld/AlfredTWEnv':
@@ -709,8 +709,8 @@ def make_envs(config):
             _envs = build_alfworld_envs(alf_config_path, config.env.seed, config.data.train_batch_size, group_n, is_train=True)
             _val_envs = build_alfworld_envs(alf_config_path, config.env.seed + 1000, config.data.val_batch_size, 1, is_train=False)
 
-        if config.env.alfworld.meta_think:
-            projection_f = partial(alfworld_projection_rlvmr)
+        if config.env.alfworld.plan_exec:
+            projection_f = partial(alfworld_projection_plan_exec)
         else:
             projection_f = partial(alfworld_projection)
         envs = AlfWorldEnvironmentManager(_envs, projection_f, config.env.env_name, config)

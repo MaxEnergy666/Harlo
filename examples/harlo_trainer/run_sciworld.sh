@@ -1,14 +1,19 @@
 set -x
-ENGINE=${1:-vllm}
+ENGINE=vllm
+# First positional arg may be the rollout engine name; remaining args are Hydra overrides
+if [ "$#" -ge 1 ] && [[ "$1" != *"="* ]]; then
+  ENGINE=$1
+  shift
+fi
 export VLLM_ATTENTION_BACKEND=XFORMERS
 
 train_data_size=16
-val_data_size=2
+val_data_size=128
 group_size=8
 
 source /etc/network_turbo
 
-# 在 source /etc/network_turbo 之后添加
+# Limit BLAS/OMP threads after optional network setup
 export OPENBLAS_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export OMP_NUM_THREADS=1
@@ -20,12 +25,12 @@ python3 -m examples.data_preprocess.prepare \
     --val_data_size $val_data_size
 
 python3 -m verl.trainer.main_ppo \
-    algorithm.adv_estimator=rlvmr \
-    algorithm.rlvmr.enable=True \
-    algorithm.rlvmr.use_credit_assignment=True \
-    algorithm.rlvmr.credit_assignment_coef=1.0 \
-    algorithm.rlvmr.step_advantage_w=1.0 \
-    algorithm.rlvmr.format_reward=-10 \
+    algorithm.adv_estimator=harlo \
+    algorithm.harlo.enable=True \
+    algorithm.harlo.use_credit_assignment=True \
+    algorithm.harlo.credit_assignment_coef=1.0 \
+    algorithm.harlo.step_advantage_w=1.0 \
+    algorithm.harlo.format_reward=-10 \
     data.train_files=$HOME/data/verl-agent/text/train.parquet \
     data.val_files=$HOME/data/verl-agent/text/test.parquet \
     data.train_batch_size=$train_data_size \
@@ -35,7 +40,7 @@ python3 -m verl.trainer.main_ppo \
     data.filter_overlong_prompts=True \
     data.truncation='error' \
     data.return_raw_chat=True \
-    actor_rollout_ref.model.path=/root/autodl-fs/plan-exec-sciworld-qwen1.5b-cold_start \
+    actor_rollout_ref.model.path=${COLD_START_MODEL_DIR:-/path/to/cold_start}/plan-exec-sciworld-qwen1.5b-cold_start \
     actor_rollout_ref.actor.optim.lr=1e-6 \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=256 \
@@ -64,17 +69,17 @@ python3 -m verl.trainer.main_ppo \
     env.max_steps=30 \
     env.rollout.n=$group_size \
     env.sciworld.generalization_level=0 \
-    env.sciworld.meta_think=True \
+    env.sciworld.plan_exec=True \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
-    trainer.project_name='verl_agent_sciworld' \
-    trainer.experiment_name='ours_qwen2.5-1.5b_L0_0617' \
-    trainer.default_local_dir=/root/autodl-tmp/ours_qwen2.5-1.5b_L0_0617 \
+    trainer.project_name='harlo_sciworld' \
+    trainer.experiment_name='qwen2.5-1.5b_L0' \
+    trainer.default_local_dir=${CHECKPOINT_DIR:-./checkpoints}/qwen2.5-1.5b_L0 \
     trainer.n_gpus_per_node=2 \
     trainer.nnodes=1 \
     trainer.resume_mode=auto \
-    trainer.save_freq=20 \
-    trainer.test_freq=-1 \
-    trainer.total_epochs=60 \
-    trainer.val_before_train=False \
-    log.trajectory_dir=/root/EXPERIMENT.TA.Webshop/logs $@
+    trainer.save_freq=10 \
+    trainer.test_freq=5 \
+    trainer.total_epochs=100 \
+    trainer.val_before_train=True \
+    log.trajectory_dir=${TRAJECTORY_LOG_DIR:-./logs} $@

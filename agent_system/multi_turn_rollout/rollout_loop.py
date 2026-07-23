@@ -11,9 +11,9 @@ from agent_system.multi_turn_rollout.utils import process_image, to_list_of_dict
 from agent_system.environments import EnvironmentManagerBase
 from typing import List, Dict, Tuple, Any, Optional, Union
 
-from rlvmr import core_rlvmr
+from harlo import core_harlo
 from agent_system.multi_turn_rollout.trajectory_logger import TrajectoryLogger, compute_contribution_coeffs
-from agent_system.multi_turn_rollout.info_gain_utils import compute_all_monitor_logprobs
+from agent_system.multi_turn_rollout.info_gain_utils import compute_all_info_gain_logprobs
 
 
 class TrajectoryCollector:
@@ -345,17 +345,14 @@ class TrajectoryCollector:
 
             text_actions = self.tokenizer.batch_decode(batch.batch['responses'], skip_special_tokens=True)
 
-            # 收集需要计算 log_prob 的数据（延迟计算）
+            # Collect deferred inputs for counterfactual information-gain log-probs
             current_batch_size = len(text_actions)
             raw_prompts = batch.non_tensor_batch.get('raw_prompt', [])
 
-            # 为每个样本存储计算 log_prob 所需的数据
-            # 对于 meta_think 模式，非第一步都计算 log_prob（不再强制要求 monitor 标签）
-            monitor_logprob_data = []
+            info_gain_logprob_data = []
             for i in range(current_batch_size):
-                # 非第一步且 meta_think 模式下，收集 log_prob 数据
+                # Executor steps (step > 0): store data for IG computation
                 if _step > 0:
-                    # 获取 observation 文本
                     if i < len(raw_prompts) and raw_prompts[i] is not None:
                         raw_prompt = raw_prompts[i]
                         if isinstance(raw_prompt, np.ndarray):
@@ -370,20 +367,19 @@ class TrajectoryCollector:
                     else:
                         obs_content = ""
 
-                    monitor_logprob_data.append({
+                    info_gain_logprob_data.append({
                         'traj_idx': i,
                         'obs_content': obs_content,
                         'response_ids': batch_output.batch['responses'][i].cpu().numpy(),
                         'temperature': batch_input.meta_info.get('temperature', 1.0)
                     })
                 else:
-                    monitor_logprob_data.append(None)
+                    info_gain_logprob_data.append(None)
 
-            batch.non_tensor_batch['monitor_logprob_data'] = np.array(monitor_logprob_data, dtype=object)
-            # 临时填充0，稍后统一计算
-            batch.non_tensor_batch['monitor_logprob_with'] = np.zeros(current_batch_size, dtype=np.float32)
-            batch.non_tensor_batch['monitor_logprob_without'] = np.zeros(current_batch_size, dtype=np.float32)
-            batch.non_tensor_batch['monitor_logprob_diff'] = np.zeros(current_batch_size, dtype=np.float32)
+            batch.non_tensor_batch['info_gain_logprob_data'] = np.array(info_gain_logprob_data, dtype=object)
+            batch.non_tensor_batch['info_gain_logprob_with'] = np.zeros(current_batch_size, dtype=np.float32)
+            batch.non_tensor_batch['info_gain_logprob_without'] = np.zeros(current_batch_size, dtype=np.float32)
+            batch.non_tensor_batch['info_gain_logprob_diff'] = np.zeros(current_batch_size, dtype=np.float32)
 
             next_obs, rewards, dones, infos = envs.step(text_actions)
 
@@ -434,8 +430,8 @@ class TrajectoryCollector:
                     episode_lengths=episode_lengths,
                     )
 
-        # 在 rollout 完成后，统一计算所有 monitor 步骤的 log_prob
-        compute_all_monitor_logprobs(
+        # After rollout, compute counterfactual information-gain log-probs
+        compute_all_info_gain_logprobs(
             total_batch_list=total_batch_list,
             actor_rollout_wg=actor_rollout_wg,
             tokenizer=self.tokenizer,
@@ -548,18 +544,17 @@ class TrajectoryCollector:
         assert len(total_batch_list) == len(total_episode_lengths)
         assert len(total_batch_list) == len(total_traj_uid)
 
-        # 计算贡献系数（用于信用分配）
+        # Compute IG-guided contribution coefficients for credit assignment
         contribution_coeffs = None
         step_contribution_coeffs = None
         traj_G, traj_G_normalized, traj_contribution_coeff = None, None, None
-        if self.config.algorithm.rlvmr.enable:
+        if self.config.algorithm.harlo.enable:
             traj_G, traj_G_normalized, traj_contribution_coeff, step_contribution_coeffs = compute_contribution_coeffs(total_batch_list)
-            if getattr(self.config.algorithm.rlvmr, 'use_credit_assignment', False):
+            if getattr(self.config.algorithm.harlo, 'use_credit_assignment', False):
                 contribution_coeffs = traj_contribution_coeff
 
-        # add rlvmr rewards into total_batch_list
-        if self.config.algorithm.rlvmr.enable:
-            total_batch_list = core_rlvmr.process_trajectory_rlvmr_rewards(
+        if self.config.algorithm.harlo.enable:
+            total_batch_list = core_harlo.process_trajectory_harlo_rewards(
                 trajectory_list=total_batch_list,
                 config=self.config,
                 episode_rewards=total_episode_rewards,
@@ -576,9 +571,9 @@ class TrajectoryCollector:
             traj_uid=total_traj_uid,
         )
         assert len(envs.buffers[0]) == len(total_batch_list[0]), "envs.buffers[0] and total_batch_list[0] should have the same length"
-        if self.config.algorithm.rlvmr.enable:
-            gen_batch_output.meta_info["rlvmr_step_advantage_w"] = (self.config.algorithm.rlvmr.step_advantage_w)
-            gen_batch_output.meta_info["rlvmr_mode"] = self.config.algorithm.rlvmr.mode
+        if self.config.algorithm.harlo.enable:
+            gen_batch_output.meta_info["harlo_step_advantage_w"] = (self.config.algorithm.harlo.step_advantage_w)
+            gen_batch_output.meta_info["harlo_mode"] = self.config.algorithm.harlo.mode
 
         if self.trajectory_logger is not None:
             self.trajectory_logger.log_episodes(
@@ -592,7 +587,7 @@ class TrajectoryCollector:
                 contribution_coeffs=contribution_coeffs,
             )
 
-        # 添加信息增益统计到 meta_info
+        # Attach information-gain statistics to meta_info
         if traj_G is not None and len(traj_G) > 0:
             gen_batch_output.meta_info["info_gain_stats"] = {
                 "G_mean": float(np.mean(traj_G)),

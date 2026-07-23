@@ -1,2 +1,2 @@
-from .projection import alfworld_projection, alfworld_projection_rlvmr
+from .projection import alfworld_projection, alfworld_projection_plan_exec
 from .envs import build_alfworld_envs

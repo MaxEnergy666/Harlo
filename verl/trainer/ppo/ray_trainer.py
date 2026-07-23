@@ -44,7 +44,7 @@ from verl.utils.tracking import ValidationGenerationsLogger
 from torch.utils.data import RandomSampler, SequentialSampler
 from torchdata.stateful_dataloader import StatefulDataLoader
 from gigpo import core_gigpo
-from rlvmr import core_rlvmr
+from harlo import core_harlo
 from agent_system.multi_turn_rollout import TrajectoryCollector, adjust_batch
 
 WorkerType = Type[Worker]
@@ -73,7 +73,7 @@ class AdvantageEstimator(str, Enum):
     REMAX = 'remax'
     RLOO = 'rloo'
     GiGPO = 'gigpo'
-    RLVMR = 'rlvmr'
+    HARLO = 'harlo'
 
 
 @dataclass
@@ -256,22 +256,22 @@ def compute_advantage(data: DataProto, adv_estimator, gamma=1.0, lam=1.0, step_a
             )
         data.batch['advantages'] = advantages
         data.batch['returns'] = returns
-    elif adv_estimator == AdvantageEstimator.RLVMR:
+    elif adv_estimator == AdvantageEstimator.HARLO:
         
-        if 'rlvmr_step_reward' not in data.batch:
-            raise ValueError("RLVMR rewards are not computed. Make sure rlvmr_rewards is added to the batch.")
+        if 'harlo_step_reward' not in data.batch:
+            raise ValueError("Harlo rewards are not computed. Make sure harlo_step_reward is added to the batch.")
         
-        if 'rlvmr_tag_type' not in data.non_tensor_batch:
-            raise ValueError("RLVMR tag types are not computed. Make sure rlvmr_tag_types is added to the batch.")
+        if 'harlo_tag_type' not in data.non_tensor_batch:
+            raise ValueError("Harlo tag types are not computed. Make sure harlo_tag_type is added to the batch.")
             
-        advantages, returns, adv_details = core_rlvmr.compute_rlvmr_outcome_advantage(
+        advantages, returns, adv_details = core_harlo.compute_harlo_outcome_advantage(
             token_level_rewards=data.batch['token_level_rewards'],
-            rlvmr_rewards=data.batch['rlvmr_step_reward'],
+            harlo_rewards=data.batch['harlo_step_reward'],
             eos_mask=data.batch['response_mask'],
             index=data.non_tensor_batch['uid'],
-            step_advantage_w=data.meta_info['rlvmr_step_advantage_w'],
-            mode=data.meta_info['rlvmr_mode'],
-            tag_types=data.non_tensor_batch['rlvmr_tag_type'],
+            step_advantage_w=data.meta_info['harlo_step_advantage_w'],
+            mode=data.meta_info['harlo_mode'],
+            tag_types=data.non_tensor_batch['harlo_tag_type'],
             traj_id=data.non_tensor_batch['traj_uid'],
             step_contribution_coeffs=data.non_tensor_batch.get('step_contribution_coeff', None),
             )
@@ -345,7 +345,7 @@ class RayPPOTrainer(object):
             self.use_critic = True
         elif self.config.algorithm.adv_estimator in [
                 AdvantageEstimator.GRPO, AdvantageEstimator.REINFORCE_PLUS_PLUS, AdvantageEstimator.REMAX,
-                AdvantageEstimator.RLOO, AdvantageEstimator.GiGPO, AdvantageEstimator.RLVMR
+                AdvantageEstimator.RLOO, AdvantageEstimator.GiGPO, AdvantageEstimator.HARLO
         ]:
             self.use_critic = False
         else:
@@ -1054,7 +1054,7 @@ class RayPPOTrainer(object):
                 n_gpus = self.resource_pool_manager.get_n_gpus()
                 metrics.update(compute_throughout_metrics(batch=batch, timing_raw=timing_raw, n_gpus=n_gpus))
 
-                # 添加信息增益统计到 metrics
+                # Log information-gain statistics to metrics
                 if "info_gain_stats" in batch.meta_info:
                     info_gain_stats = batch.meta_info["info_gain_stats"]
                     metrics.update({

@@ -58,7 +58,7 @@ python3 -m verl.trainer.main_ppo \
     env.sciworld.generalization_level=0 \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
-    trainer.project_name='RLVMR' \
+    trainer.project_name='Harlo' \
     trainer.experiment_name='gigpo_qwen2.5_1.5b_zero_L0' \
     trainer.n_gpus_per_node=8 \
     trainer.nnodes=1 \

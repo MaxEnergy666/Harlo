@@ -11,18 +11,14 @@ from collections import defaultdict
 
 def compute_contribution_coeffs(total_batch_list):
     """
-    计算每个轨迹的贡献系数（contribution_coeff）
-
-    Args:
-        total_batch_list: 轨迹列表
+    Compute information-gain-based contribution coefficients.
 
     Returns:
-        traj_G: 每个轨迹的平均信息增益
-        traj_G_normalized: 标准化后的 G
-        traj_contribution_coeff: 贡献系数（sigmoid 标准化后的 G）
-        step_contribution_coeffs: 每个步骤的贡献系数列表（用于executor奖励）
+        traj_G: trajectory-average information gain G_bar
+        traj_G_normalized: batch-standardized G_tilde
+        traj_contribution_coeff: planner coefficient alpha = sigmoid(G_tilde)
+        step_contribution_coeffs: per-step beta_t = sigmoid(IG_t) for executor credit
     """
-    # 首先收集所有轨迹的 logprob_diff 以计算组内统计量
     traj_logprob_diffs = []
     for i in range(len(total_batch_list)):
         steps = total_batch_list[i]
@@ -35,22 +31,20 @@ def compute_contribution_coeffs(total_batch_list):
             continue
         logprob_diffs = []
         for step_idx, step in enumerate(active_steps):
-            logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
-            # 非第一步都计入信息增益计算（不再强制要求 monitor 标签）
+            logprob_diff = float(step.get('info_gain_logprob_diff', 0.0))
+            # All non-first (executor) steps contribute to IG
             if step_idx > 0:
                 logprob_diffs.append(logprob_diff)
         traj_logprob_diffs.append(logprob_diffs)
 
-    # 计算所有轨迹的总信息增益 G（求和后除以轨迹步数）
     traj_G = []
     for diffs in traj_logprob_diffs:
         if diffs:
-            G = np.sum(diffs) / len(diffs)  # 求和后除以步数
+            G = np.sum(diffs) / len(diffs)
         else:
             G = 0.0
         traj_G.append(G)
 
-    # 计算组内标准化参数
     all_G_values = [g for g in traj_G if g != 0.0]
     if all_G_values:
         G_mean = np.mean(all_G_values)
@@ -59,7 +53,6 @@ def compute_contribution_coeffs(total_batch_list):
         G_mean = 0.0
         G_std = 1.0
 
-    # 计算标准化 G 和贡献系数（sigmoid）
     traj_G_normalized = []
     traj_contribution_coeff = []
     for G in traj_G:
@@ -71,22 +64,19 @@ def compute_contribution_coeffs(total_batch_list):
         traj_G_normalized.append(G_normalized)
         traj_contribution_coeff.append(contribution_coeff)
 
-    # 计算步骤级贡献系数（用于executor奖励）
     step_contribution_coeffs = []
     for traj_idx, trajectory in enumerate(total_batch_list):
         step_coeffs = []
         active_steps = [s for s in trajectory if s.get('active_masks', False)]
-        
-        # 为每个executor步骤计算独立的贡献系数
+
         for step_idx, step in enumerate(active_steps):
             if step_idx == 0:
-                # planning步骤不需要步骤级贡献系数
                 step_coeffs.append(None)
             else:
-                logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
-                step_coeff = 1 / (1 + np.exp(-logprob_diff)) 
+                logprob_diff = float(step.get('info_gain_logprob_diff', 0.0))
+                step_coeff = 1 / (1 + np.exp(-logprob_diff))
                 step_coeffs.append(step_coeff)
-        
+
         step_contribution_coeffs.append(step_coeffs)
 
     return traj_G, traj_G_normalized, traj_contribution_coeff, step_contribution_coeffs
@@ -114,11 +104,9 @@ class TrajectoryLogger:
 
         success_rates = success.get('success_rate', np.zeros(len(total_batch_list)))
 
-        # 计算贡献系数（如果未提供）
         if contribution_coeffs is None:
             traj_G, traj_G_normalized, traj_contribution_coeff, step_contribution_coeffs = compute_contribution_coeffs(total_batch_list)
         else:
-            # 如果提供了 contribution_coeffs，需要重新计算 G 和 G_normalized
             traj_G, traj_G_normalized, _, step_contribution_coeffs = compute_contribution_coeffs(total_batch_list)
             traj_contribution_coeff = contribution_coeffs
 
@@ -139,13 +127,13 @@ class TrajectoryLogger:
 
             buffer = buffers[i] if i < len(buffers) else []
 
-            rlvmr_config = {}
-            if hasattr(self.config, 'algorithm') and hasattr(self.config.algorithm, 'rlvmr'):
-                rlvmr_config = {
-                    'planning_reward': getattr(self.config.algorithm.rlvmr, 'planning_reward', None),
-                    'monitor_reward': getattr(self.config.algorithm.rlvmr, 'monitor_reward', None),
-                    'format_reward': getattr(self.config.algorithm.rlvmr, 'format_reward', None),
-                    'step_advantage_w': self.config.algorithm.rlvmr.step_advantage_w,
+            harlo_config = {}
+            if hasattr(self.config, 'algorithm') and hasattr(self.config.algorithm, 'harlo'):
+                harlo_config = {
+                    'format_reward': getattr(self.config.algorithm.harlo, 'format_reward', None),
+                    'step_advantage_w': self.config.algorithm.harlo.step_advantage_w,
+                    'use_credit_assignment': getattr(self.config.algorithm.harlo, 'use_credit_assignment', None),
+                    'credit_assignment_coef': getattr(self.config.algorithm.harlo, 'credit_assignment_coef', None),
                 }
 
             episode_log = {
@@ -156,7 +144,7 @@ class TrajectoryLogger:
                 'task': {
                     'description': tasks[i] if i < len(tasks) else '',
                 },
-                'rlvmr_config': rlvmr_config,
+                'harlo_config': harlo_config,
                 'outcome': {
                     'success': bool(success_rates[i]) if i < len(success_rates) else False,
                     'episode_reward': float(episode_rewards[i]),
@@ -191,8 +179,8 @@ class TrajectoryLogger:
                 obs_after = step.get('anchor_obs', '')
                 reward = float(step.get('rewards', 0.0))
 
-                tag_type = step.get('rlvmr_tag_type', 'none')
-                step_reward_val = step.get('rlvmr_step_reward', torch.tensor(0.0))
+                tag_type = step.get('harlo_tag_type', 'none')
+                step_reward_val = step.get('harlo_step_reward', torch.tensor(0.0))
                 if isinstance(step_reward_val, torch.Tensor):
                     step_reward_val = float(step_reward_val.item())
                 else:
@@ -209,15 +197,11 @@ class TrajectoryLogger:
                     prev_actions = re.findall(r'<action>(.*?)</action>', prev_output, re.DOTALL)
                     prev_action = prev_actions[0].strip() if prev_actions else ''
 
-                reward_reason = self._get_reward_reason(
-                    tag_type, step_reward_val, is_success, is_repeated,
-                    prev_valid, prev_action, model_output['action']
-                )
+                reward_reason = self._get_reward_reason(tag_type, is_success)
 
-                # 获取 monitor log_prob 信息
-                logprob_with = float(step.get('monitor_logprob_with', 0.0))
-                logprob_without = float(step.get('monitor_logprob_without', 0.0))
-                logprob_diff = float(step.get('monitor_logprob_diff', 0.0))
+                logprob_with = float(step.get('info_gain_logprob_with', 0.0))
+                logprob_without = float(step.get('info_gain_logprob_without', 0.0))
+                logprob_diff = float(step.get('info_gain_logprob_diff', 0.0))
 
                 step_log = {
                     'step_index': t,
@@ -231,7 +215,7 @@ class TrajectoryLogger:
                         'observation_after': obs_after,
                         'reward': reward,
                     },
-                    'rlvmr': {
+                    'harlo': {
                         'tag_type': tag_type,
                         'step_reward': step_reward_val,
                         'step_advantage': float(step.get('step_advantage', 0.0)),
@@ -245,7 +229,7 @@ class TrajectoryLogger:
                             'curr_action': model_output['action'],
                         },
                     },
-                    'monitor_logprob': {
+                    'info_gain_logprob': {
                         'with_planning': logprob_with,
                         'without_planning': logprob_without,
                         'diff': logprob_diff,
@@ -260,22 +244,16 @@ class TrajectoryLogger:
             self._append_summary_row(episode_log, summary_path)
 
     def _extract_model_output(self, full_output):
-        tags = ['<planning>', '<explore>', '<reflection>', '<monitor>']
+        # Planner-Executor uses only <planning> and <action>
         found_tag = 'none'
-        for tag in tags:
-            if tag in full_output:
-                found_tag = tag
-                break
-
         reasoning_content = ''
-        if found_tag != 'none':
-            end_tag = found_tag.replace('<', '</')
-            match = re.search(re.escape(found_tag) + r'(.*?)' + re.escape(end_tag), full_output, re.DOTALL)
+        if '<planning>' in full_output and '</planning>' in full_output:
+            found_tag = '<planning>'
+            match = re.search(r'<planning>(.*?)</planning>', full_output, re.DOTALL)
             if match:
                 reasoning_content = match.group(1).strip()
 
         action_match = re.findall(r'<action>(.*?)</action>', full_output, re.DOTALL)
-        # First step may not have action tag (only planning)
         action = action_match[0].strip() if action_match else ''
 
         return {
@@ -288,7 +266,6 @@ class TrajectoryLogger:
     def _check_repeated_action(self, traj_steps, current_idx):
         current_output = traj_steps[current_idx].get('full_output', '')
         current_actions = re.findall(r'<action>(.*?)</action>', current_output, re.DOTALL)
-        # First step may not have action tag (only planning)
         if not current_actions:
             return False
         current_action = current_actions[0].strip()
@@ -299,22 +276,16 @@ class TrajectoryLogger:
                 continue
             prev_output = prev_step.get('full_output', '')
             prev_actions = re.findall(r'<action>(.*?)</action>', prev_output, re.DOTALL)
-            # Skip if previous step has no action (first step with only planning)
             if prev_actions and prev_actions[0].strip() == current_action:
                 return True
         return False
 
-    def _get_reward_reason(self, tag_type, step_reward, is_success, is_repeated, prev_valid, prev_action, curr_action):
+    def _get_reward_reason(self, tag_type, is_success):
         if tag_type == '<planning>':
             return 'planning_in_success' if is_success else 'planning_in_failure'
-        elif tag_type == '<monitor>':
-            return 'monitor_in_success' if is_success else 'monitor_in_failure'
-        elif tag_type == '<explore>':
-            return 'explore_in_success' if is_success else 'explore_in_failure'
-        elif tag_type == '<reflection>':
-            return 'reflection_in_success' if is_success else 'reflection_in_failure'
+        elif tag_type == 'executor':
+            return 'executor_in_success' if is_success else 'executor_in_failure'
         elif tag_type == 'none':
-            # 没有使用 reasoning 标签，直接输出 action
             return 'direct_action'
         return 'none'
 
@@ -324,8 +295,8 @@ class TrajectoryLogger:
             'episode_number', 'traj_uid', 'task_description',
             'success', 'episode_reward', 'total_steps',
             'valid_steps', 'invalid_steps', 'valid_action_ratio',
-            'planning_count', 'explore_count', 'reflection_count', 'monitor_count',
-            'monitor_logprob_with_mean', 'monitor_logprob_without_mean', 'monitor_logprob_diff_mean',
+            'planning_count', 'executor_count',
+            'info_gain_logprob_with_mean', 'info_gain_logprob_without_mean', 'info_gain_logprob_diff_mean',
             'info_gain_G', 'info_gain_G_normalized', 'info_gain_contribution_coeff',
         ]
         with open(summary_path, 'a', newline='', encoding='utf-8') as f:
@@ -334,25 +305,23 @@ class TrajectoryLogger:
                 writer.writeheader()
 
             tag_counts = defaultdict(int)
-            monitor_logprob_with_list = []
-            monitor_logprob_without_list = []
-            monitor_logprob_diff_list = []
+            ig_with_list = []
+            ig_without_list = []
+            ig_diff_list = []
 
             for step in episode_log['steps']:
-                tag = step['rlvmr']['tag_type']
+                tag = step['harlo']['tag_type']
                 if tag != 'none':
                     tag_counts[tag] += 1
-                # 收集 monitor 的 log_prob 信息
-                if tag == '<monitor>':
-                    monitor_logprob = step.get('monitor_logprob', {})
-                    monitor_logprob_with_list.append(monitor_logprob.get('with_planning', 0.0))
-                    monitor_logprob_without_list.append(monitor_logprob.get('without_planning', 0.0))
-                    monitor_logprob_diff_list.append(monitor_logprob.get('diff', 0.0))
+                ig = step.get('info_gain_logprob', {})
+                if step['step_index'] > 0:
+                    ig_with_list.append(ig.get('with_planning', 0.0))
+                    ig_without_list.append(ig.get('without_planning', 0.0))
+                    ig_diff_list.append(ig.get('diff', 0.0))
 
-            # 计算 monitor log_prob 的平均值
-            monitor_logprob_with_mean = np.mean(monitor_logprob_with_list) if monitor_logprob_with_list else 0.0
-            monitor_logprob_without_mean = np.mean(monitor_logprob_without_list) if monitor_logprob_without_list else 0.0
-            monitor_logprob_diff_mean = np.mean(monitor_logprob_diff_list) if monitor_logprob_diff_list else 0.0
+            ig_with_mean = np.mean(ig_with_list) if ig_with_list else 0.0
+            ig_without_mean = np.mean(ig_without_list) if ig_without_list else 0.0
+            ig_diff_mean = np.mean(ig_diff_list) if ig_diff_list else 0.0
 
             writer.writerow({
                 'episode_number': episode_log['episode_number'],
@@ -365,30 +334,39 @@ class TrajectoryLogger:
                 'invalid_steps': episode_log['outcome']['invalid_steps'],
                 'valid_action_ratio': episode_log['outcome']['valid_action_ratio'],
                 'planning_count': tag_counts.get('<planning>', 0),
-                'explore_count': tag_counts.get('<explore>', 0),
-                'reflection_count': tag_counts.get('<reflection>', 0),
-                'monitor_count': tag_counts.get('<monitor>', 0),
-                'monitor_logprob_with_mean': round(monitor_logprob_with_mean, 6),
-                'monitor_logprob_without_mean': round(monitor_logprob_without_mean, 6),
-                'monitor_logprob_diff_mean': round(monitor_logprob_diff_mean, 6),
+                'executor_count': tag_counts.get('executor', 0),
+                'info_gain_logprob_with_mean': round(ig_with_mean, 6),
+                'info_gain_logprob_without_mean': round(ig_without_mean, 6),
+                'info_gain_logprob_diff_mean': round(ig_diff_mean, 6),
                 'info_gain_G': episode_log['info_gain']['G'],
                 'info_gain_G_normalized': episode_log['info_gain']['G_normalized'],
                 'info_gain_contribution_coeff': episode_log['info_gain']['contribution_coeff'],
             })
 
     def _save_run_metadata(self):
+        plan_exec = None
+        generalization_level = None
+        if hasattr(self.config.env, 'sciworld'):
+            plan_exec = getattr(self.config.env.sciworld, 'plan_exec', None)
+            generalization_level = getattr(self.config.env.sciworld, 'generalization_level', None)
+        elif hasattr(self.config.env, 'alfworld'):
+            plan_exec = getattr(self.config.env.alfworld, 'plan_exec', None)
+            generalization_level = getattr(self.config.env.alfworld, 'generalization_level', None)
+        elif hasattr(self.config.env, 'webshop'):
+            plan_exec = getattr(self.config.env.webshop, 'plan_exec', None)
+
         metadata = {
             'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S'),
             'config': {
                 'env_name': self.config.env.env_name,
                 'max_steps': self.config.env.max_steps,
                 'rollout_n': self.config.env.rollout.n,
-                'meta_think': self.config.env.sciworld.meta_think if hasattr(self.config.env, 'sciworld') else None,
-                'generalization_level': self.config.env.sciworld.generalization_level if hasattr(self.config.env, 'sciworld') else None,
+                'plan_exec': plan_exec,
+                'generalization_level': generalization_level,
                 'train_batch_size': self.config.data.train_batch_size,
                 'val_batch_size': self.config.data.val_batch_size,
                 'model_path': self.config.actor_rollout_ref.model.path,
-                'rlvmr_step_advantage_w': self.config.algorithm.rlvmr.step_advantage_w if hasattr(self.config.algorithm, 'rlvmr') else None,
+                'harlo_step_advantage_w': self.config.algorithm.harlo.step_advantage_w if hasattr(self.config.algorithm, 'harlo') else None,
                 'invalid_action_penalty_coef': self.config.actor_rollout_ref.actor.get('invalid_action_penalty_coef', None),
                 'kl_loss_coef': self.config.actor_rollout_ref.actor.get('kl_loss_coef', None),
             },

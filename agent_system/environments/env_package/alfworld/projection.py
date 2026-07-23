@@ -47,9 +47,9 @@ def alfworld_projection(actions: List[str], action_pools: List[List[str]]):
     return actions, valids, [], valids
 
 
-def alfworld_projection_rlvmr(actions: List[str], action_pools: List[List[str]], step_idx=0, step_indices=None):
+def alfworld_projection_plan_exec(actions: List[str], action_pools: List[List[str]], step_idx=0, step_indices=None):
     """
-    Process actions with meta-thinking validation.
+    Process actions with Planner-Executor format validation.
 
     Args:
         actions: List of action strings to process

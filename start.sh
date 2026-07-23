@@ -1,29 +1,18 @@
-# https://github.com/Tencent/digitalhuman/tree/main/RLVMR
-# 这个文件不允许直接运行
+# Example workflow for Harlo training (do not run this file directly).
+# Set environment variables before running the individual scripts.
 
-conda activate verl-agent-webshop
-source /etc/network_turbo
+# PYTHONPATH should include the repository root
+export PYTHONPATH="${PYTHONPATH}:$(pwd)"
 
-export PYTHONPATH="/root/EXPERIMENT.TA.Webshop:$PYTHONPATH"
-
-# Prepare cold start data
-python scripts/sciworld_prepare.py
-
-# Cold Start
+# Cold-start SFT
 bash examples/sft/cold_start/run_sciworld_qwen2.5-1.5b.sh
 
-# RLVMR
-bash examples/rlvmr_trainer/run_sciworld.sh
+# Harlo RL training
+bash examples/harlo_trainer/run_sciworld.sh
 
-# merge model
+# Merge FSDP checkpoints into a HuggingFace-format model
 python scripts/model_merger.py merge \
     --backend fsdp \
-    --hf_model_path /root/autodl-fs/plan-exec-sciworld-qwen1.5b-cold_start \
-    --local_dir /root/autodl-tmp/base_qwen2.5-1.5b_L0_0608/global_step_50/actor \
-    --target_dir /root/autodl-tmp/base_qwen2.5-1.5b_L0_0608_merged
-
-python scripts/model_merger.py merge \
-    --backend fsdp \
-    --hf_model_path /root/autodl-fs/plan-exec-sciworld-qwen1.5b-cold_start \
-    --local_dir /root/autodl-tmp/ours_qwen2.5-1.5b_L0_0609/global_step_50/actor \
-    --target_dir /root/autodl-tmp/ours_qwen2.5-1.5b_L0_0609_merged
+    --hf_model_path ${COLD_START_MODEL:-/path/to/cold_start_model} \
+    --local_dir ${CHECKPOINT_DIR:-./checkpoints}/global_step_N/actor \
+    --target_dir ${MERGED_MODEL_DIR:-./checkpoints/merged}
