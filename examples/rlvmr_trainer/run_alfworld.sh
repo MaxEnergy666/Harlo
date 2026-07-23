@@ -2,9 +2,9 @@ set -x
 ENGINE=${1:-vllm}
 export VLLM_ATTENTION_BACKEND=XFORMERS
 
-train_data_size=16
+train_data_size=4
 val_data_size=2
-group_size=8
+group_size=4
 
 source /etc/network_turbo
 
@@ -55,16 +55,16 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.actor.use_invalid_action_penalty=False \
     env.env_name=alfworld/AlfredTWEnv \
     env.seed=0 \
-    env.max_steps=30 \
+    env.max_steps=6 \
     env.rollout.n=$group_size \
     env.alfworld.generalization_level=0 \
     env.alfworld.meta_think=True \
     trainer.critic_warmup=0 \
-    trainer.logger=['console','wandb'] \
+    trainer.logger=['console'] \
     trainer.project_name='verl_agent_alfworld' \
     trainer.experiment_name='ours_qwen2.5-1.5b_L0_0619' \
     trainer.default_local_dir=/root/autodl-tmp/ours_qwen2.5-1.5b_L0_0619 \
-    trainer.n_gpus_per_node=2 \
+    trainer.n_gpus_per_node=1 \
     trainer.nnodes=1 \
     trainer.resume_mode=auto \
     trainer.save_freq=20 \
